@@ -33,10 +33,11 @@ type Config = {
   minEfficiency: number;
   reversalFloor: number;
   reversalTrendWeight: number;
+  probeLoss: number;
 };
 
 export const CONFIG: Config = {
-  lookbacks: [24, 48, 72],
+  lookbacks: [24, 48, 58],
   move: 0.05,
   buffer: 0.005,
   impulse: 0.004,
@@ -52,8 +53,9 @@ export const CONFIG: Config = {
   harvest: 0.21,
   campaigns: 2,
   minEfficiency: 0.475,
-  reversalFloor: 0.004,
+  reversalFloor: 0.0035,
   reversalTrendWeight: 0.6,
+  probeLoss: 0.007,
 };
 
 export function warmup(config: Config): number {
@@ -308,7 +310,8 @@ export class Portfolio {
     if (overheated) this.locked = true;
     const reversal = feature
       && feature.r4 < -(cfg.reversalFloor + cfg.reversalTrendWeight * Math.max(0, feature.r8));
-    if (p.fallback || p.exiting || this.locked || reversal || logClose <= p.stop) {
+    const failedProbe = p.stage === 1 && logClose - p.entry <= -cfg.probeLoss;
+    if (p.fallback || p.exiting || this.locked || failedProbe || reversal || logClose <= p.stop) {
       p.exiting = true;
       // A 100% sell can leave a rounding remainder when the BTC balance is zero.
       const requested = equity * SCALE / close;
