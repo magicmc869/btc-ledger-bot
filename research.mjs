@@ -1,14 +1,43 @@
 import { loadBinance, loadPractice } from '../infra/candles.mjs';
 import { runLedger, scoreOf } from '../kit/harness-src/sim/btc-ledger/ledger.ts';
-import { ASSETS, Bot, CONFIG, FALLBACK_STEP, History, Portfolio, WARMUP, choose } from './main.ts';
+import { ASSETS, Bot, CONFIG, DAY_SIGNAL_STEP, FALLBACK_STEP, History, Portfolio, WARMUP, choose } from './main.ts';
 
 const SCALE = 1_000_000_000_000n;
 const BARS = 288;
 const DAY = 96;
 const TRAIN = 300 * DAY;
+const HOLDOUT = 301 * DAY;
 const LIMITS = [105n, 110n, 115n, 120n].map(n => SCALE * n / 100n);
 const data = await loadBinance(new URL('../infra/data/', import.meta.url).pathname);
-const { window, steps } = data;
+const { window } = data;
+const clean = data.steps;
+let steps = clean;
+const NOISE_SEED = 0x17ae62b3;
+
+function noisySteps(seed, closeNoise, wicks) {
+  const random = generator(seed);
+  return clean.map(row => row.map(candle => {
+    const shift = BigInt(random() % 6001) - 3000n;
+    const spike = random() % 100;
+    const c = closeNoise ? candle.c * (1_000_000n + shift) / 1_000_000n : candle.c;
+    const { o } = candle;
+    let h = candle.h > c ? candle.h : c;
+    let l = candle.l < c ? candle.l : c;
+    if (wicks && spike === 0) h = h * 102n / 100n;
+    if (wicks && spike === 1) l = l * 98n / 100n;
+    return { ...candle, o, c, h, l };
+  }));
+}
+
+function generator(seed) {
+  return () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return seed >>> 0;
+  };
+}
+
 const method = process.argv[2];
 if (steps.length !== 400 * DAY) throw new Error('Expected the archived 400-day series');
 
@@ -23,16 +52,17 @@ function stats(results, from, to) {
   const sorted = chosen.map(r => Number(r.score) / Number(SCALE)).sort((a, b) => a - b);
   const tails = LIMITS.map(limit => {
     const hits = chosen.filter(r => r.score > limit);
-    const days = [...new Set(hits.map(r => new Date(r.t).toISOString().slice(0, 10)))];
-    let last = -Infinity;
-    let episodes = 0;
+    const ranges = [];
+    let previous = -Infinity;
     for (const hit of hits) {
-      if (hit.i > last + BARS) episodes++;
-      last = hit.i;
+      const at = new Date(hit.t).toISOString();
+      if (hit.i > previous + BARS) ranges.push({ first: at, last: at, count: 0 });
+      const episode = ranges.at(-1);
+      episode.last = at;
+      episode.count++;
+      previous = hit.i;
     }
-    const dd = hits.map(r => Number(r.drawdown_ppm)).sort((a, b) => a - b);
-    return { count: hits.length, rate: hits.length / chosen.length, days,
-      episodes, dd50: dd.length ? q(dd, 0.5) : null, dd95: dd.length ? q(dd, 0.95) : null };
+    return { count: hits.length, rate: hits.length / chosen.length, episodes: ranges.length, ranges };
   });
   return { n: chosen.length, mean: sorted.reduce((a, b) => a + b, 0) / chosen.length,
     p10: q(sorted, 0.10), p99: q(sorted, 0.99), max: sorted.at(-1),
@@ -52,21 +82,13 @@ function exact(i, makeBot) {
 
 function currentBot(config) {
   const bot = new Bot(config);
-  return c => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l);
+  return c => bot.decide(c.asset, c.t, c.o, c.c);
 }
 
-async function reference(name) {
-  const source = await import(`../${name}/main.ts`);
+async function baseline() {
+  const { Bot: Round2 } = await import('../t5/main.ts');
   return () => {
-    if (name === 's1') {
-      const bot = new source.Bot();
-      return c => bot.decide({ asset: c.asset, t: c.t, open: String(c.o), close: String(c.c) });
-    }
-    if (name === 's2') {
-      const bot = new source.Bot();
-      return c => bot.decide(c.asset, c.t, c.o, c.c);
-    }
-    const bot = new source.Trader();
+    const bot = new Round2();
     return c => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l);
   };
 }
@@ -85,7 +107,7 @@ function featuresAcross(end) {
     const row = [undefined, undefined, undefined];
     for (const c of step) {
       const a = ASSETS.indexOf(c.asset);
-      row[a] = history[a].push(c.t, Math.log(Number(c.h)), Math.log(Number(c.l)), Math.log(Number(c.c)));
+      row[a] = history[a].push(c.t, Math.log(Number(c.c)));
     }
     return row;
   });
@@ -93,27 +115,34 @@ function featuresAcross(end) {
 
 // Empty positions have constant equity. Skipping those bars preserves the exact score.
 // The official ledger is used independently for the published results.
-function fast(i, config, features, leaders, next) {
+function fast(i, config, features, short, long) {
   const portfolio = new Portfolio(config);
   const curve = [SCALE];
   let latestClose;
   const end = i + BARS - 1;
   const entryEnd = i + FALLBACK_STEP - 4;
   const exitStart = i + FALLBACK_STEP - 1;
-  let k = i + WARMUP + 1;
+  let k = i + WARMUP + 3;
   while (k <= end) {
     const t = steps[k][0].t;
     portfolio.expire(t);
     const held = portfolio.position?.asset ?? portfolio.order?.asset;
     if (!held && k < exitStart) {
       const candidateAfter = k + Math.max(0, (portfolio.entryTime() - t) / 900_000);
-      const entry = candidateAfter <= entryEnd ? next[candidateAfter] : exitStart;
+      const day = i + DAY_SIGNAL_STEP - 1;
+      const shortEntry = candidateAfter < day ? short.next[candidateAfter] : day;
+      const entry = shortEntry < day ? shortEntry : long.next[Math.max(day, candidateAfter)];
+      if (!(entry <= entryEnd)) {
+        k = exitStart;
+        continue;
+      }
       if (entry !== k) {
         k = Math.min(entry, exitStart);
         continue;
       }
     }
     if (!held && k >= exitStart && portfolio.trades) break;
+    const leaders = (k < i + DAY_SIGNAL_STEP - 1 ? short : long).leaders;
     const asset = held ?? (k < exitStart ? leaders[k] : 'ETH');
     const a = ASSETS.indexOf(asset);
     const candle = steps[k][a];
@@ -132,9 +161,9 @@ function fast(i, config, features, leaders, next) {
   return scoreOf(curve, portfolio.trades);
 }
 
-function leaderSeries(config, features) {
-  const leaders = features.map((_, i) => i > 0 && config.mode !== 'fallback'
-    ? choose(features[i - 1], config) : undefined);
+function leaderSeries(config, features, hasDay) {
+  const leaders = features.map((_, i) => i > 0
+    ? choose(features[i - 1], config, hasDay && config.day !== false) : undefined);
   const next = new Int32Array(features.length);
   let candidate = features.length;
   for (let k = features.length - 1; k >= 0; k--) {
@@ -145,70 +174,63 @@ function leaderSeries(config, features) {
   return { leaders, next };
 }
 
-function measure(config, features) {
-  const { leaders, next } = leaderSeries(config, features);
+function fastReport(config, features, from, end, stride = 1) {
+  const short = leaderSeries(config, features, false);
+  const long = leaderSeries(config, features, true);
   const rows = [];
-  for (let i = 0; i + BARS <= TRAIN; i++) {
-    rows.push(result(i, fast(i, config, features, leaders, next)));
+  for (let i = from; i + BARS <= end; i += stride) {
+    rows.push(result(i, fast(i, config, features, short, long)));
   }
-  const report = stats(rows, 0, TRAIN);
-  const early = stats(rows, 0, TRAIN / 2);
-  const late = stats(rows, TRAIN / 2, TRAIN);
-  const weights = [0.15, 1, 1.5, 2];
-  // Score both the rate and the number of non-overlapping market episodes.
-  const value = report.tails.reduce((sum, tail, j) =>
-    sum + weights[j] * (tail.rate * 100 + Math.min(tail.episodes, 5) * 0.20), 0);
-  return { config: { ...config, brakeBps: Number(config.brakeBps) }, value, report,
-    halves: [early, late].map(s => ({ counts: s.tails.map(t => t.count),
-      episodes: s.tails.map(t => t.episodes), max: s.max })) };
+  return rows;
 }
 
 if (method === 'neighbors') {
-  if (steps.slice(0, TRAIN).some(step => step.length !== ASSETS.length)) {
-    throw new Error('Training data must provide all candles for the fast sweep');
-  }
-  const features = featuresAcross(TRAIN);
-  const settings = [
-    ['selected', CONFIG],
-    ['strongest', { ...CONFIG, mode: 'strongest', move: 0.05, startPct: 100 }],
-    ['direct breakout', { ...CONFIG, startPct: 100 }],
-    ['half-size breakout', { ...CONFIG, startPct: 50 }],
-    ['without profit exit', { ...CONFIG, harvest: Infinity }],
-    ['peer confirmation', { ...CONFIG, peer: 0 }],
-    ['strict high', { ...CONFIG, highBuffer: 0 }],
+  const cases = [
+    ['selected', {}], ['move 3.1%', { move: 0.031 }], ['move 3.5%', { move: 0.035 }],
+    ['expansion 1.25x', { expansion: 1.25 }], ['expansion 1.55x', { expansion: 1.55 }],
+    ['trail 3.6%', { trail: 0.036 }], ['trail 4.2%', { trail: 0.042 }],
+    ['risk 1.2%', { riskBps: 120 }], ['risk 1.4%', { riskBps: 140 }],
+    ['12h only', { day: false }],
   ];
-  for (const [parameter, values] of Object.entries({
-    add: [0.003, 0.006, 0.008], breakout: [12, 48], brakeBps: [250n, 350n],
-    expansion: [1.15, 1.35], harvest: [0.20, 0.22], move: [0.04, 0.05],
-    highBuffer: [0.00125, 0.00375, 0.005], trail: [0.020, 0.027],
-  })) {
-    for (const value of values) settings.push([`${parameter}=${value}`, { ...CONFIG, [parameter]: value }]);
+  if (process.argv[3] === 'noise') steps = noisySteps(NOISE_SEED, true, true);
+  const features = featuresAcross(TRAIN);
+  for (const [name, delta] of cases) {
+    const cfg = { ...CONFIG, ...delta };
+    console.log(JSON.stringify({ name, training: stats(fastReport(cfg, features, 0, TRAIN), 0, TRAIN) }));
   }
-  for (const [name, config] of settings) console.log(JSON.stringify({ name, ...measure(config, features) }));
 } else if (method === 'exact') {
-  const names = process.argv.slice(3);
+  const makeBaseline = await baseline();
+  const names = process.argv.length > 3 ? process.argv.slice(3) : ['selected'];
   for (const name of names) {
-    const config = name === 'selected' ? CONFIG
-      : name === 'strongest' ? { ...CONFIG, mode: 'strongest', move: 0.05, startPct: 100 }
-      : name === 'fallback' ? { ...CONFIG, mode: 'fallback' } : undefined;
-    const makeBot = config ? () => currentBot(config) : await reference(name);
-    const results = [];
-    for (let i = 0; i + BARS <= steps.length; i++) {
-      results.push(result(i, exact(i, makeBot)));
+    const [policy, noise, seedText] = name.split(':');
+    if (!['selected', 't5'].includes(policy) || (noise && !['both', 'wicks'].includes(noise))) {
+      throw new Error('Use selected or t5 with an optional :both or :wicks suffix and seed');
     }
-    console.log(JSON.stringify({ name, ...report(results) }));
+    const seed = seedText === undefined ? NOISE_SEED : Number(seedText);
+    steps = noise ? noisySteps(seed, noise === 'both', true) : clean;
+    const makeBot = policy === 't5' ? makeBaseline : () => currentBot(CONFIG);
+    const results = [];
+    let rejections = 0;
+    for (let i = 0; i + BARS <= steps.length; i++) {
+      const bot = makeBot();
+      const { score, engine } = runLedger(ASSETS, steps.slice(i, i + BARS), (_, c) => bot(c));
+      rejections += engine.log.filter(event => event.kind === 'rejected').length;
+      results.push(result(i, score));
+    }
+    console.log(JSON.stringify({ name, rejections, ...report(results) }));
   }
 } else if (method === 'verify-fast') {
   const features = featuresAcross(TRAIN);
-  const { leaders, next } = leaderSeries(CONFIG, features);
-  for (let i = 0; i + BARS <= TRAIN; i++) {
-    const a = fast(i, CONFIG, features, leaders, next);
+  const short = leaderSeries(CONFIG, features, false);
+  const long = leaderSeries(CONFIG, features, true);
+  for (let i = 0; i + BARS <= TRAIN; i += Number(process.argv[3] || 1)) {
+    const a = fast(i, CONFIG, features, short, long);
     const b = exact(i, () => currentBot(CONFIG));
     for (const key of Object.keys(a)) {
       if (a[key] !== b[key]) throw new Error(`${i} ${key}: ${a[key]} vs ${b[key]}`);
     }
   }
-  console.log('All training windows match the official ledger in every score field');
+  console.log('Checked windows match the official ledger in every score field');
 } else if (method === 'verify-gaps') {
   let seed = 0x17ae62b3;
   function random() {
@@ -255,29 +277,26 @@ if (method === 'neighbors') {
   let ray = flat;
   const bars = Array.from({ length: BARS }, (_, k) => ASSETS.map(asset => {
     const t = start + k * 900_000;
-    if (asset !== 'RAY') return { asset, t, o: flat, c: flat, h: flat, l: flat, v: 0n };
-    const o = ray;
-    if (k >= 80 && k < 160) ray = ray * 1003n / 1000n;
-    if (k === 160) ray = ray * 976n / 1000n;
-    const h = ray > o ? ray : o;
-    const l = ray < o ? ray : o;
-    return { asset, t, o, c: ray, h, l, v: 0n };
+    const o = asset === 'RAY' ? ray : flat;
+    if (asset === 'RAY' && k >= 75 && k < 138) ray = ray * 1005n / 1000n;
+    if (asset === 'RAY' && k === 138) ray = ray * 930n / 1000n;
+    const c = asset === 'RAY' ? ray : flat;
+    return { asset, t, o, c, h: o > c ? o : c, l: o < c ? o : c, v: 0n };
   }));
   const bot = currentBot(CONFIG);
   const orders = [];
-  const { engine, score } = runLedger(ASSETS, bars, (_, candle) => {
+  const { engine } = runLedger(ASSETS, bars, (_, candle) => {
     const raw = bot(candle);
     const action = JSON.parse(raw);
     if (action.action !== 'hold') orders.push({ asset: candle.asset, ...action });
     return raw;
   });
-  const pct = orders.map(order => order.pct);
-  if (score.trades !== 4 || orders.some(order => order.asset !== 'RAY') ||
-    pct[0] !== 20 || pct[1] !== 30 || pct[2] < 45 || pct[2] > 50 || pct[3] !== 100 ||
-    orders.at(-1).action !== 'sell' || engine.log.some(event => event.kind === 'rejected')) {
-    throw new Error('Expected all three buys and a complete chandelier exit: ' + JSON.stringify(orders));
+  const buys = orders.filter(order => order.action === 'buy');
+  if (buys.length < 2 || buys[0].pct !== 20 || orders.some(order => order.asset !== 'RAY')
+      || orders.at(-1).action !== 'sell' || engine.log.some(event => event.kind === 'rejected')) {
+    throw new Error('Expected the probe, add and complete exit: ' + JSON.stringify(orders));
   }
-  console.log('Synthetic trend filled ' + pct.slice(0, 3).join('% + ') + '% buys and the trailing exit');
+  console.log('Synthetic trend filled ' + buys.map(order => order.pct + '%').join(' + ') + ' buys and a full exit');
 } else if (method === 'practice') {
   const kit = new URL('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/', import.meta.url);
   const practice = await loadPractice(kit.pathname);
@@ -285,5 +304,5 @@ if (method === 'neighbors') {
   const { score, engine } = runLedger(ASSETS, practice.steps, (k, c) => bot(c));
   console.log(score, engine.log.filter(e => e.kind !== 'hold'));
 } else {
-  throw new Error('Use neighbors | exact selected strongest fallback s1 s2 s3 | verify-fast | verify-gaps | verify-ladder | practice');
+  throw new Error('Use neighbors [noise] | exact [selected|t5][:both|:wicks][:seed] | verify-fast | verify-gaps | verify-ladder | practice');
 }
