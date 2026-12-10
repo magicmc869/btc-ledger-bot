@@ -1,35 +1,37 @@
-# BTC Ledger round 2
+# Round 3 BTC Ledger
 
-The selected bot starts a 20% position on a BTC-relative 24-bar breakout with 1.25× range expansion, adds 30% and then most remaining BTC as the trade gains, and uses a ratcheting ATR stop, a 3% equity brake and a surge exit. The late 20% ETH round trip covers eligibility.
+The selected bot uses 12h and 24h breakouts of smoothed BTC-relative closes, a 20% probe, stop-based adds and a wider trail once the trend advances. Parameters were frozen before the 99-day holdout replay. See [STRATEGY.md](STRATEGY.md).
 
-The house ledger replayed every 15-minute start with fresh state and 288 steps. Parameters were selected on the oldest 300 days (28,513 windows), followed by a one-day gap and the September 2–December 10, 2026 holdout. Tail rates use strict thresholds.
-
-## All history (38,113 starts)
-
-| Bot | >1.05 | >1.10 | >1.15 | >1.20 | Max | P99 | Mean | P10 | Episodes¹ |
+| Split and bot | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| Staged breakout | 1.141% | 1.112% | 1.078% | 0.575% | 1.231355 | 1.191676 | 0.993247 | 0.962606 | 4/3/2/2 |
-| Strongest alt | 1.152% | 1.139% | 1.126% | 1.112% | 1.260120 | 1.220754 | 0.987792 | 0.941470 | 5/3/2/2 |
-| s1 | 0.446% | 0.000% | 0.000% | 0.000% | 1.081055 | 1.017524 | 0.993942 | 0.973412 | 2/0/0/0 |
-| s2 | 0.677% | 0.380% | 0.013% | 0.008% | 1.204179 | 1.030976 | 0.993435 | 0.982799 | 2/1/1/1 |
-| s3 | 0.257% | 0.000% | 0.000% | 0.000% | 1.057393 | 1.007959 | 0.996142 | 0.991592 | 1/0/0/0 |
-| Fallback only | 0.000% | 0.000% | 0.000% | 0.000% | 1.005806 | 0.999090 | 0.997595 | 0.997031 | 0/0/0/0 |
+| All · u6 | 1.396% | 1.097% | 1.086% | 1.031% | 1.269164 | 1.250269 | 0.992488 | 0.976433 | 8/3/2/2 |
+| All · t5 staged | 1.141% | 1.112% | 1.078% | 0.575% | 1.231355 | 1.191676 | 0.993247 | 0.962606 | 4/3/2/2 |
+| 99-day holdout · u6 | 2.593% | 2.452% | 2.441% | 2.257% | 1.269164 | 1.256183 | 0.990277 | 0.945615 | 4/1/1/1 |
+| 99-day holdout · t5 staged | 2.343% | 2.289% | 2.224% | 0.141% | 1.231355 | 1.191676 | 0.987877 | 0.945577 | 2/1/1/1 |
 
-## 99-day holdout (9,217 starts)
+The exact house ledger scored 38,113 rolling starts and 9,217 holdout starts. Episodes merge qualifying starts separated by up to 72h, independently at each strict cutoff. All clean and stressed u6 windows traded with zero rejected orders.
 
-| Bot | >1.05 | >1.10 | >1.15 | >1.20 | Max | P99 | Mean | P10 | Episodes¹ |
+Distinct >1.05 episodes doubled from 4 to 8 overall and 2 to 4 in holdout. The >1.10 episode counts stayed at 3 and 1. April and September still supplied every >1.15 result. All-history mean fell by 0.000759 and P10 rose by 0.013828. Holdout mean cleared 0.99 and P10 missed the 0.96 target.
+
+## Noisy Binance replays
+
+Independent uniform ±0.3% close noise plus 2% high/low spikes, with fixed opens. Seed A is `0x17ae62b3` and seed B is `0xa063bd21`. Wick-only spikes left the exact u6 reports identical.
+
+| Split, bot and seed | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| Staged breakout | 2.343% | 2.289% | 2.224% | 0.141% | 1.231355 | 1.191676 | 0.987877 | 0.945577 | 2/1/1/1 |
-| Strongest alt | 2.365% | 2.333% | 2.311% | 2.300% | 1.260120 | 1.221749 | 0.979954 | 0.934924 | 2/1/1/1 |
-| s1 | 0.000% | 0.000% | 0.000% | 0.000% | 1.032819 | 1.014053 | 0.990276 | 0.970134 | 0/0/0/0 |
-| s2 | 1.573% | 1.573% | 0.054% | 0.033% | 1.204179 | 1.125202 | 0.991487 | 0.973471 | 1/1/1/1 |
-| s3 | 0.000% | 0.000% | 0.000% | 0.000% | 1.016521 | 1.007959 | 0.992681 | 0.969203 | 0/0/0/0 |
-| Fallback only | 0.000% | 0.000% | 0.000% | 0.000% | 1.004219 | 0.999026 | 0.997597 | 0.997076 | 0/0/0/0 |
+| All · u6 · A | 1.149% | 1.094% | 1.086% | 1.071% | 1.269291 | 1.221718 | 0.992129 | 0.977117 | 8/2/2/2 |
+| 99-day holdout · u6 · A | 2.560% | 2.452% | 2.441% | 2.419% | 1.269291 | 1.221718 | 0.990317 | 0.949671 | 4/1/1/1 |
+| All · u6 · B | 1.162% | 1.099% | 1.091% | 1.036% | 1.271379 | 1.242500 | 0.992158 | 0.974237 | 7/3/2/2 |
+| 99-day holdout · u6 · B | 2.582% | 2.463% | 2.463% | 2.278% | 1.271379 | 1.258487 | 0.989725 | 0.945430 | 3/1/1/1 |
+| All · t5 staged · A | 1.131% | 1.128% | 1.102% | 0.590% | 1.231566 | 1.191956 | 0.993353 | 0.969653 | 3/3/2/2 |
+| 99-day holdout · t5 staged · A | 2.300% | 2.289% | 2.224% | 0.141% | 1.231566 | 1.191956 | 0.987855 | 0.949288 | 1/1/1/1 |
 
-¹ Episodes merge qualifying starts no more than 72 hours apart. For the staged bot the distinct UTC start-day counts were 8/7/6/4 overall and 4/3/3/1 held out. Its 219 scores above 1.20 came from 206 April starts and 13 September starts. All 212 held-out strongest-alt scores above 1.20 came from the same September rally.
+Across the two seeds, u6 all-history P(>1.05) fell by 0.234–0.247 percentage points and mean fell by 0.000330–0.000359. Holdout P(>1.05) fell by 0.011–0.033 points and mean changed by −0.000552 to +0.000040.
 
-Training produced 206 staged scores above 1.20 versus 212 for the direct strongest-alt variant, both from one episode. Training p10 favored staging (0.98218 vs. 0.95047). Neighboring settings produced 168–212 such scores. The direct variant led the holdout above 1.20 (2.300% vs. 0.141%).
+On the 300-day training block, single-parameter neighbors kept P10 at 0.9766–0.9802, mean at 0.9927–0.9934 and 3–4 episodes above 1.05. The second >1.10 episode depended on one qualifying start. [Neighbor table](STRATEGY.md#parameter-neighborhood)
 
-Official `grade-local --driver process` on the committed bot scored **969,132,483,915 pBTC** with 0.985334397700 final BTC, 1.6443% drawdown, three RAY fills and zero rejections. The byte-for-byte regrade and trade bar passed. The local run had no transcript bundle or priced cost.
+## Official DEX practice grade
 
-All 38,113 staged replays traded. Node 22 gap tests filled both fallback orders in 2,048 cases. Binance spot proxies for DEX pools, overlapping windows amplify a few rallies, and delayed stops can overshoot. Staged equity drawdown exceeded 4% in 5.41% of holdout windows.
+Node 22.24.0 `grade-local --driver process` reproduced byte for byte with **988,081,224,091 pBTC** score, 0.994199327819 final BTC, 0.6153% drawdown, two RAY fills and zero rejections. T5 scored 969,132,483,915 pBTC. The trade bar passed. Local prize eligibility lacked transcripts and priced cost.
+
+Binance is a proxy for Solana pool quotes, and overlapping starts can amplify one rally. The 2,048 legal gap replays filled both legs of the ETH fallback.

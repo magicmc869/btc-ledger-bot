@@ -36,3 +36,22 @@ node research.mjs verify-ladder
 ```
 
 The noisy archive leaves opens fixed, perturbs each asset close independently by a uniform integer ±3,000 ppm, and widens the high by 2% on 1% of candles and the low by 2% on another 1%. The default xorshift32 seed is `0x17ae62b3`. Closes feed both the bot and the ledger marks. See [SUMMARY.md](SUMMARY.md) for the split results, episode counts and the official DEX practice grade.
+
+## Parameter neighborhood
+
+All 28,513 starts in the first 300 days. The reference is the frozen bot. Each neighbor changes one value.
+
+| Variant | Starts >1.05 / >1.10 / >1.15 / >1.20 | Episodes | P99 | Mean | P10 |
+|---|---:|---:|---:|---:|---:|
+| selected | 293/192/189/185 | 4/2/1/1 | 1.053976 | 0.993211 | 0.980190 |
+| move 3.1% | 279/192/189/185 | 4/2/1/1 | 1.046777 | 0.992731 | 0.976587 |
+| move 3.5% | 200/192/189/185 | 3/2/1/1 | 1.008916 | 0.993040 | 0.978054 |
+| expansion 1.25x | 293/192/189/185 | 4/2/1/1 | 1.053976 | 0.993129 | 0.980190 |
+| expansion 1.55x | 292/192/189/185 | 4/2/1/1 | 1.053653 | 0.993296 | 0.980190 |
+| trail 3.6% | 298/191/189/185 | 4/1/1/1 | 1.055049 | 0.993409 | 0.977452 |
+| trail 4.2% | 287/191/189/185 | 4/1/1/1 | 1.050492 | 0.993049 | 0.978508 |
+| risk 1.2% | 287/191/189/185 | 4/1/1/1 | 1.050383 | 0.993076 | 0.976631 |
+| risk 1.4% | 301/191/189/185 | 4/1/1/1 | 1.056034 | 0.993248 | 0.978334 |
+| 12h only | 293/192/189/185 | 4/2/1/1 | 1.053976 | 0.993228 | 0.980190 |
+
+Changing the 12-hour threshold moved the number of training starts above 1.05 from 200 to 293. Trail and risk changes usually removed one isolated start above 1.10 while preserving the count above 1.15. A post-selection 12h-only ablation preserved the exceedance and episode counts on all clean splits. The 24h path remains available for a confirmed day-long setup in the final feed.

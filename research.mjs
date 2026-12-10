@@ -8,11 +8,13 @@ const DAY = 96;
 const TRAIN = 300 * DAY;
 const HOLDOUT = 301 * DAY;
 const LIMITS = [105n, 110n, 115n, 120n].map(n => SCALE * n / 100n);
-const data = await loadBinance(new URL('../infra/data/', import.meta.url).pathname);
-const { window } = data;
-const clean = data.steps;
-let steps = clean;
 const NOISE_SEED = 0x17ae62b3;
+const method = process.argv[2];
+const historical = ['exact', 'neighbors', 'verify-fast'].includes(method);
+const data = historical ? await loadBinance(new URL('../infra/data/', import.meta.url).pathname) : undefined;
+const clean = data?.steps;
+let steps = clean;
+if (historical && steps.length !== 400 * DAY) throw new Error('Expected the archived 400-day series');
 
 function noisySteps(seed, closeNoise, wicks) {
   const random = generator(seed);
@@ -37,9 +39,6 @@ function generator(seed) {
     return seed >>> 0;
   };
 }
-
-const method = process.argv[2];
-if (steps.length !== 400 * DAY) throw new Error('Expected the archived 400-day series');
 
 function q(sorted, p) {
   const i = (sorted.length - 1) * p;
@@ -72,7 +71,7 @@ function stats(results, from, to) {
 }
 
 function result(i, score) {
-  return { i, t: window.start_ms + i * 900_000, ...score };
+  return { i, t: data.window.start_ms + i * 900_000, ...score };
 }
 
 function exact(i, makeBot) {
@@ -97,7 +96,7 @@ function report(results) {
   return {
     full: stats(results, 0, steps.length),
     train: stats(results, 0, TRAIN),
-    holdout: stats(results, steps.length - 99 * DAY, steps.length),
+    holdout: stats(results, HOLDOUT, steps.length),
   };
 }
 
@@ -174,11 +173,11 @@ function leaderSeries(config, features, hasDay) {
   return { leaders, next };
 }
 
-function fastReport(config, features, from, end, stride = 1) {
+function fastReport(config, features, end) {
   const short = leaderSeries(config, features, false);
   const long = leaderSeries(config, features, true);
   const rows = [];
-  for (let i = from; i + BARS <= end; i += stride) {
+  for (let i = 0; i + BARS <= end; i++) {
     rows.push(result(i, fast(i, config, features, short, long)));
   }
   return rows;
@@ -196,11 +195,11 @@ if (method === 'neighbors') {
   const features = featuresAcross(TRAIN);
   for (const [name, delta] of cases) {
     const cfg = { ...CONFIG, ...delta };
-    console.log(JSON.stringify({ name, training: stats(fastReport(cfg, features, 0, TRAIN), 0, TRAIN) }));
+    console.log(JSON.stringify({ name, training: stats(fastReport(cfg, features, TRAIN), 0, TRAIN) }));
   }
 } else if (method === 'exact') {
-  const makeBaseline = await baseline();
   const names = process.argv.length > 3 ? process.argv.slice(3) : ['selected'];
+  const makeBaseline = names.some(name => name.split(':')[0] === 't5') ? await baseline() : undefined;
   for (const name of names) {
     const [policy, noise, seedText] = name.split(':');
     if (!['selected', 't5'].includes(policy) || (noise && !['both', 'wicks'].includes(noise))) {
@@ -232,13 +231,7 @@ if (method === 'neighbors') {
   }
   console.log('Checked windows match the official ledger in every score field');
 } else if (method === 'verify-gaps') {
-  let seed = 0x17ae62b3;
-  function random() {
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    return seed >>> 0;
-  }
+  const random = generator(NOISE_SEED);
   function sample(min, max) {
     const gaps = new Set();
     while (gaps.size < 5) gaps.add(min + random() % (max - min));
