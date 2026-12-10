@@ -31,6 +31,8 @@ type Config = {
   harvest: number;
   campaigns: number;
   minEfficiency: number;
+  reversalFloor: number;
+  reversalTrendWeight: number;
 };
 
 export const CONFIG: Config = {
@@ -45,11 +47,13 @@ export const CONFIG: Config = {
   trailMax: 0.024,
   brakeBps: 250n,
   initialBrakeBps: 150n,
-  addedBrakeBps: 115n,
+  addedBrakeBps: 105n,
   brakeUnlockGain: 200n,
   harvest: 0.21,
   campaigns: 2,
-  minEfficiency: 0.45,
+  minEfficiency: 0.475,
+  reversalFloor: 0.004,
+  reversalTrendWeight: 0.6,
 };
 
 export function warmup(config: Config): number {
@@ -59,6 +63,7 @@ export function warmup(config: Config): number {
 type Feature = {
   close: number;
   r4: number;
+  r8: number;
   r16: number;
   r48: number;
   meanAbsReturn: number;
@@ -127,7 +132,8 @@ export class History {
       const activity12h = (this.distance - this.path[(count + closes.length - 48) % closes.length]) / 4e7;
       feature = {
         close, nearHighs, gains, rawR4: rawClose - this.rawCloses[count % 4],
-        r4: close - at(4), r16: close - at(16), r48: close - at(48), meanAbsReturn: sum8 / 8e7,
+        r4: close - at(4), r8: close - at(8), r16: close - at(16), r48: close - at(48),
+        meanAbsReturn: sum8 / 8e7,
         activity12h,
       };
     }
@@ -300,7 +306,9 @@ export class Portfolio {
     const surge = feature?.rawR4 ?? 0;
     const overheated = rawGain >= cfg.harvest && surge >= cfg.harvestImpulse;
     if (overheated) this.locked = true;
-    if (p.fallback || p.exiting || this.locked || logClose <= p.stop) {
+    const reversal = feature
+      && feature.r4 < -(cfg.reversalFloor + cfg.reversalTrendWeight * Math.max(0, feature.r8));
+    if (p.fallback || p.exiting || this.locked || reversal || logClose <= p.stop) {
       p.exiting = true;
       // A 100% sell can leave a rounding remainder when the BTC balance is zero.
       const requested = equity * SCALE / close;

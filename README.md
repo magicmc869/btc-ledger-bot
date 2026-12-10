@@ -10,10 +10,10 @@ A deterministic BTC-relative breakout bot for make.fun's ETH, SOL and RAY replay
 node main.ts < ../infra/data/practice-btc.ndjson
 ```
 
-[STRATEGY.md](STRATEGY.md) explains the close-based votes, entry filter and equity brake. [SUMMARY.md](SUMMARY.md) compares round 4 with the u7 ensemble and the u6 staged bot. The research script uses the sibling Binance archive and the official house ledger from this workspace. Only the research script needs the sibling directories.
+[STRATEGY.md](STRATEGY.md) explains the close-based votes, entry filter, reversal exit and equity brake. [SUMMARY.md](SUMMARY.md) compares round 5 with u8, u7 and u6. The research script uses the sibling Binance archive and the official house ledger from this workspace. Only the research script needs the sibling directories.
 
 ```sh
-for bot in u8 u7 u6; do
+for bot in u9 u8 u7 u6; do
   node research.mjs exact "$bot"
   node research.mjs exact "$bot" 707
 done
@@ -23,10 +23,11 @@ node research.mjs verify-fast
 node research.mjs verify-fast 707
 node research.mjs verify-gaps
 node research.mjs verify-ladder
+node research.mjs verify-reversal
 ```
 
 From the practice kit directory, grade the committed bot with the official process driver.
 
 ```sh
-node cli/makefun.mjs grade-local --kit . --bot /home/box/bounties/btc-ledger/u8 --driver process
+node cli/makefun.mjs grade-local --kit . --bot /home/box/bounties/btc-ledger/u9 --driver process
 ```

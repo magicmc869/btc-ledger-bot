@@ -2,6 +2,7 @@ import { loadBinance, loadPractice } from '../infra/candles.mjs';
 import { runLedger, scoreOf } from '../kit/harness-src/sim/btc-ledger/ledger.ts';
 import { Bot as Staged } from '../u6/main.ts';
 import { Bot as Ensemble } from '../u7/main.ts';
+import { Bot as Filtered } from '../u8/main.ts';
 import { ASSETS, Bot, CONFIG, FALLBACK_STEP, LAST_ORDER, STEP_MS, History, Portfolio, choose, warmup } from './main.ts';
 
 const SCALE = 1_000_000_000_000n;
@@ -49,8 +50,9 @@ function report(rows) {
   };
 }
 
-function replay(bars, variant = 'u8', config = CONFIG) {
-  const bot = variant === 'u6' ? new Staged() : variant === 'u7' ? new Ensemble() : new Bot(config);
+function replay(bars, variant = 'u9', config = CONFIG) {
+  const bots = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Bot };
+  const bot = new bots[variant](config === CONFIG ? undefined : config);
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
@@ -150,12 +152,17 @@ function neighbors(seed) {
   const features = featuresAcross(input, CONFIG);
   const variants = [
     ['selected', {}],
+    ['reversal floor 0.35%', { reversalFloor: 0.0035 }],
+    ['reversal floor 0.45%', { reversalFloor: 0.0045 }],
+    ['trend weight 0.50', { reversalTrendWeight: 0.5 }],
+    ['trend weight 0.70', { reversalTrendWeight: 0.7 }],
+    ['brake 1.00%', { addedBrakeBps: 100n }],
     ['brake 1.10%', { addedBrakeBps: 110n }],
-    ['brake 1.20%', { addedBrakeBps: 120n }],
-    ['efficiency 0.425', { minEfficiency: 0.425 }],
-    ['efficiency 0.475', { minEfficiency: 0.475 }],
-    ['brake only', { minEfficiency: 0 }],
-    ['efficiency only', { addedBrakeBps: CONFIG.initialBrakeBps }],
+    ['efficiency 0.45', { minEfficiency: 0.45 }],
+    ['efficiency 0.50', { minEfficiency: 0.50 }],
+    ['reversal only', { addedBrakeBps: 115n, minEfficiency: 0.45 }],
+    ['without reversal', { reversalFloor: Infinity }],
+    ['u8', { reversalFloor: Infinity, addedBrakeBps: 115n, minEfficiency: 0.45 }],
   ];
   for (const [variant, options] of variants) {
     const config = { ...CONFIG, ...options };
@@ -241,7 +248,7 @@ function verifyLadder() {
       throw new Error('Expected three RAY buys and one brake exit without re-entry at step ' + crash);
     }
     if (phase === 'early') {
-      const { engine: original } = replay(bars, 'u8', { ...CONFIG, addedBrakeBps: CONFIG.initialBrakeBps });
+      const { engine: original } = replay(bars, 'u9', { ...CONFIG, addedBrakeBps: CONFIG.initialBrakeBps });
       if (original.log.some(e => e.kind === 'fill' && e.side === 'sell' && e.decided === crash)) {
         throw new Error('The early crash should require the tighter brake after sizing up');
       }
@@ -250,14 +257,52 @@ function verifyLadder() {
   console.log('Synthetic trends filled all three buy tiers and exercised the early and established equity brakes');
 }
 
+function verifyReversal() {
+  const start = 1_800_000 * STEP_MS;
+  const flat = 10_000_000n;
+  function candles(rise) {
+    let ray = flat;
+    return Array.from({ length: BARS }, (_, k) => {
+      const open = ray;
+      if (k >= 60 && k <= 76) ray = ray * (k < 73 ? 1002n : rise) / 1000n;
+      if (k >= 77 && k <= 80) ray = ray * 998n / 1000n;
+      if (k >= 81 && k <= 85) ray = ray * 1002n / 1000n;
+      return ASSETS.map(asset => ({
+        asset, t: start + k * STEP_MS,
+        o: asset === 'RAY' ? open : flat, c: asset === 'RAY' ? ray : flat,
+      }));
+    });
+  }
+
+  const weakTrend = candles(1002n);
+  const strongTrend = candles(1004n);
+  const cases = [
+    [weakTrend, CONFIG, 82],
+    [weakTrend, { ...CONFIG, reversalFloor: Infinity }, undefined],
+    [strongTrend, CONFIG, undefined],
+    [strongTrend, { ...CONFIG, reversalTrendWeight: 0 }, 81],
+  ];
+  for (const [bars, config, exitStep] of cases) {
+    const { engine } = replay(bars, 'u9', config);
+    const fills = engine.log.filter(e => e.kind === 'fill');
+    if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].decided !== 75
+      || fills.find(e => e.side === 'sell')?.decided !== exitStep
+      || engine.log.some(e => e.kind === 'rejected')) {
+      throw new Error('Unexpected fill while verifying the reversal and positive-trend allowance');
+    }
+  }
+  console.log('The reversal exited the weakening trend and allowed the stronger trend to recover');
+}
+
 const method = process.argv[2];
 if (method === 'neighbors') neighbors(Number(process.argv[3] ?? 0));
 else if (method === 'verify-fast') verifyFast(Number(process.argv[3] ?? 0));
 else if (method === 'verify-gaps') verifyGaps();
 else if (method === 'verify-ladder') verifyLadder();
+else if (method === 'verify-reversal') verifyReversal();
 else if (method === 'exact') {
-  const variant = process.argv[3] ?? 'u8';
-  if (!['u6', 'u7', 'u8'].includes(variant)) throw new Error('Expected u6, u7, or u8');
+  const variant = process.argv[3] ?? 'u9';
+  if (!['u6', 'u7', 'u8', 'u9'].includes(variant)) throw new Error('Expected u6, u7, u8, or u9');
   const seed = Number(process.argv[4] ?? 0);
   const spikesOnly = process.argv[5] === 'wicks';
   const input = seed ? perturb(steps, seed, !spikesOnly) : steps;
@@ -265,10 +310,10 @@ else if (method === 'exact') {
 } else if (method === 'practice') {
   const kit = url('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/');
   const practice = await loadPractice(kit);
-  for (const variant of ['u8', 'u7', 'u6']) {
+  for (const variant of ['u9', 'u8', 'u7', 'u6']) {
     const { score, engine } = replay(practice.steps, variant);
     console.log({ variant, score, events: engine.log.filter(e => e.kind !== 'hold') });
   }
 } else {
-  throw new Error('Use neighbors [seed], exact u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps or verify-ladder');
+  throw new Error('Use neighbors [seed], exact u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder or verify-reversal');
 }
