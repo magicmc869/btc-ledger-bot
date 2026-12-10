@@ -1,16 +1,23 @@
-# BTC Ledger trend bot
+# BTC Ledger breakout ensemble
 
-A deterministic BTC-relative breakout bot for make.fun's line protocol. Run it with Node.js 22.18 or newer. It has no dependencies and accepts candles on stdin, writes one decision per candle to stdout, and exits on EOF.
+[![make.fun · u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4](https://make.fun/badge/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4.svg)](https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4?utm_source=github&utm_medium=readme&utm_campaign=u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4)
+[![rank](https://make.fun/badge/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/magicmc869/btc-ledger-bot/rank.svg)](https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4)
+[![reward](https://make.fun/badge/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4/magicmc869/btc-ledger-bot/reward.svg)](https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4?utm_source=github&utm_medium=readme&utm_campaign=u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4)
+
+A deterministic BTC-relative breakout bot for make.fun's ETH, SOL and RAY replay. Run it with Node.js 22.18 or newer. It uses no packages, writes one decision per candle and exits when stdin closes.
 
 ```sh
 node main.ts < ../infra/data/practice-btc.ndjson
 ```
 
-See [STRATEGY.md](STRATEGY.md) for the rules and training comparisons and [SUMMARY.md](SUMMARY.md) for the held-out results. The evaluation script uses the sibling archive and house ledger supplied with this workspace.
+[STRATEGY.md](STRATEGY.md) explains the votes, allocation and exits. [SUMMARY.md](SUMMARY.md) compares the replay results with the round-2 staged bot. The research script uses the sibling archive, t5 bot and house ledger supplied with this workspace.
 
 ```sh
-node research.mjs neighbors
-node research.mjs exact selected strongest fallback s1 s2 s3
+node research.mjs exact ensemble
+node research.mjs exact t5
+node research.mjs exact ensemble 707
+node research.mjs exact t5 707
+node research.mjs practice
 node research.mjs verify-fast
 node research.mjs verify-gaps
 node research.mjs verify-ladder
