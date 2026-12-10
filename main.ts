@@ -26,9 +26,11 @@ type Config = {
   trailMax: number;
   brakeBps: bigint;
   initialBrakeBps: bigint;
+  addedBrakeBps: bigint;
   brakeUnlockGain: bigint;
   harvest: number;
   campaigns: number;
+  minEfficiency: number;
 };
 
 export const CONFIG: Config = {
@@ -43,9 +45,11 @@ export const CONFIG: Config = {
   trailMax: 0.024,
   brakeBps: 250n,
   initialBrakeBps: 150n,
+  addedBrakeBps: 115n,
   brakeUnlockGain: 200n,
   harvest: 0.21,
   campaigns: 2,
+  minEfficiency: 0.45,
 };
 
 export function warmup(config: Config): number {
@@ -61,6 +65,7 @@ type Feature = {
   rawR4: number;
   nearHighs: number[];
   gains: number[];
+  activity12h: number;
 };
 
 function median(a: number, b: number, c: number): number {
@@ -76,6 +81,8 @@ export class History {
   private sum8 = 0;
   private readonly ranges = new Int32Array(8);
   private readonly closes: Float64Array;
+  private readonly path: Float64Array;
+  private distance = 0;
   private readonly lookbacks: Config['lookbacks'];
   private readonly ready: number;
 
@@ -83,12 +90,14 @@ export class History {
     this.lookbacks = config.lookbacks;
     this.ready = warmup(config);
     this.closes = new Float64Array(this.ready + 1);
+    this.path = new Float64Array(this.closes.length);
   }
 
   push(t: number, rawClose: number): Feature | undefined {
     if (t !== this.time + STEP_MS) {
       this.count = 0;
       this.sum8 = 0;
+      this.distance = 0;
     }
     this.time = t;
     const { count, closes, ranges } = this;
@@ -101,6 +110,9 @@ export class History {
     // Capped and rounded absolute returns limit spikes and make rolling sums exact.
     const range = count ? Math.round(1e7 * Math.min(0.015, Math.abs(close - at(1)))) : 0;
     const sum8 = this.sum8 += range - (count >= 8 ? ranges[rangeSlot] : 0);
+    // Four overlapping one-hour moves per hour. Integer increments make the
+    // activity independent of where an otherwise identical history began.
+    if (count >= 6) this.distance += Math.round(1e7 * Math.abs(close - at(4)));
     let feature: Feature | undefined;
     if (count >= this.ready) {
       let high = -Infinity;
@@ -112,13 +124,16 @@ export class History {
         nearHighs.push(close - high);
         gains.push(close - at(lookback));
       }
+      const activity12h = (this.distance - this.path[(count + closes.length - 48) % closes.length]) / 4e7;
       feature = {
         close, nearHighs, gains, rawR4: rawClose - this.rawCloses[count % 4],
         r4: close - at(4), r16: close - at(16), r48: close - at(48), meanAbsReturn: sum8 / 8e7,
+        activity12h,
       };
     }
     this.rawCloses[count % 4] = rawClose;
     closes[slot] = close;
+    this.path[slot] = this.distance;
     ranges[rangeSlot] = range;
     this.count++;
     return feature;
@@ -140,7 +155,8 @@ export function choose(features: readonly (Feature | undefined)[], config: Confi
   let bestStrength = -Infinity;
   for (let i = 0; i < ASSETS.length; i++) {
     const f = features[i];
-    if (!f || f.r4 < config.impulse || f.r16 < 0) continue;
+    if (!f || f.r4 < config.impulse || f.r16 < 0
+      || (config.minEfficiency > 0 && f.r48 < config.minEfficiency * f.activity12h)) continue;
     const count = votes(f, config);
     if (count === 0) continue;
     const peer = Math.max(
@@ -231,10 +247,12 @@ export class Portfolio {
     return '{"action":"buy","pct":' + pct + '}';
   }
 
-  private mark(equity: bigint) {
+  private mark(equity: bigint, stage = 0) {
     if (equity > this.peak) this.peak = equity;
-    const brake = this.peak * 10_000n >= SCALE * (10_000n + this.config.brakeUnlockGain)
-      ? this.config.brakeBps : this.config.initialBrakeBps;
+    const cfg = this.config;
+    const earlyBrake = stage >= 2 ? cfg.addedBrakeBps : cfg.initialBrakeBps;
+    const brake = this.peak * 10_000n >= SCALE * (10_000n + cfg.brakeUnlockGain)
+      ? cfg.brakeBps : earlyBrake;
     if (equity * 10_000n <= this.peak * (10_000n - brake)) this.locked = true;
   }
 
@@ -267,7 +285,7 @@ export class Portfolio {
 
     if (p.asset !== asset) return HOLD;
     const equity = this.cash + p.amount * close / SCALE;
-    this.mark(equity);
+    this.mark(equity, p.stage);
     if (!directionalOrderAllowed && !p.fallback) return HOLD;
 
     const logClose = feature?.close ?? Math.log(Number(close));

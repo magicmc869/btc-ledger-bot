@@ -1,6 +1,7 @@
 import { loadBinance, loadPractice } from '../infra/candles.mjs';
 import { runLedger, scoreOf } from '../kit/harness-src/sim/btc-ledger/ledger.ts';
-import { Bot as Staged } from '../t5/main.ts';
+import { Bot as Staged } from '../u6/main.ts';
+import { Bot as Ensemble } from '../u7/main.ts';
 import { ASSETS, Bot, CONFIG, FALLBACK_STEP, LAST_ORDER, STEP_MS, History, Portfolio, choose, warmup } from './main.ts';
 
 const SCALE = 1_000_000_000_000n;
@@ -48,15 +49,15 @@ function report(rows) {
   };
 }
 
-function replay(bars, staged = false, config = CONFIG) {
-  const bot = staged ? new Staged() : new Bot(config);
+function replay(bars, variant = 'u8', config = CONFIG) {
+  const bot = variant === 'u6' ? new Staged() : variant === 'u7' ? new Ensemble() : new Bot(config);
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
-function exact(input, staged) {
+function exact(input, variant) {
   const rows = [];
   for (let i = 0; i + BARS <= input.length; i++) {
-    const { score, engine } = replay(input.slice(i, i + BARS), staged);
+    const { score, engine } = replay(input.slice(i, i + BARS), variant);
     rows.push({ i, ...score, rejected: engine.log.filter(e => e.kind === 'rejected').length });
   }
   return report(rows);
@@ -143,59 +144,38 @@ function compact(s) {
     max: s.max, p99: s.p99, mean: s.mean, p10: s.p10 };
 }
 
-function screen() {
-  const configurations = [CONFIG];
-  for (const [key, values] of Object.entries({
-    lookbacks: [[16, 32, 64], [24, 48, 96], [48, 96, 192]],
-    peer: [-Infinity], move: [0.045, 0.055], buffer: [0.003, 0.008],
-    impulse: [0.002, 0.008], add: [0.0025, 0.0075],
-    brakeBps: [200n, 225n, 300n], trailMin: [0.014], trailMax: [0.018, 0.031],
-    harvest: [0.20, 0.22], campaigns: [1],
-  })) {
-    for (const v of values) configurations.push({ ...CONFIG, [key]: v });
-  }
-  if (process.argv[3] === 'risk') {
-    configurations.length = 0;
-    for (const initialBrakeBps of [100n, 125n, 150n, 175n, 200n]) {
-      for (const brakeUnlockGain of [200n, 400n, 600n]) {
-        for (const add of [0.0025, 0.005, 0.0075, 0.01]) {
-          configurations.push({ ...CONFIG, initialBrakeBps, brakeUnlockGain, add });
-        }
-      }
+function neighbors(seed) {
+  const input = seed ? perturb(steps, seed) : steps;
+  if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
+  const features = featuresAcross(input, CONFIG);
+  const variants = [
+    ['selected', {}],
+    ['brake 1.10%', { addedBrakeBps: 110n }],
+    ['brake 1.20%', { addedBrakeBps: 120n }],
+    ['efficiency 0.425', { minEfficiency: 0.425 }],
+    ['efficiency 0.475', { minEfficiency: 0.475 }],
+    ['brake only', { minEfficiency: 0 }],
+    ['efficiency only', { addedBrakeBps: CONFIG.initialBrakeBps }],
+  ];
+  for (const [variant, options] of variants) {
+    const config = { ...CONFIG, ...options };
+    const { leaders, next } = leaderSeries(config, features);
+    const rows = [];
+    for (let i = 0; i + BARS <= input.length; i++) {
+      rows.push({ i, ...fast(input, i, config, features, leaders, next) });
     }
-    configurations.push(CONFIG);
-  }
-  const source = process.env.CLOSE_NOISE ? perturb(steps, Number(process.env.CLOSE_NOISE)) : steps;
-  const training = source.slice(0, TRAIN);
-  if (training.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete training grid');
-  const groups = new Map();
-  for (const config of configurations) {
-    const key = String(config.lookbacks);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(config);
-  }
-  for (const group of groups.values()) {
-    const features = featuresAcross(training, group[0]);
-    for (const config of group) {
-      const { leaders, next } = leaderSeries(config, features);
-      const rows = [];
-      const stride = Number(process.env.STRIDE ?? 1);
-      for (let i = 0; i + BARS <= TRAIN; i += stride) {
-        const score = fast(training, i, config, features, leaders, next);
-        rows.push({ i, ...score });
-      }
-      const s = stats(rows, 0, TRAIN);
-      console.log(JSON.stringify({ config, ...compact(s) }, (_, v) => typeof v === 'bigint' ? Number(v) : v));
-    }
+    const { all, training, holdout } = report(rows);
+    console.log(JSON.stringify({ variant, seed, all: compact(all), training: compact(training), holdout: compact(holdout) }));
   }
 }
 
-function verifyFast() {
-  const features = featuresAcross(steps, CONFIG);
+function verifyFast(seed) {
+  const input = seed ? perturb(steps, seed) : steps;
+  const features = featuresAcross(input, CONFIG);
   const { leaders, next } = leaderSeries(CONFIG, features);
-  for (let i = 0; i + BARS <= steps.length; i += 31) {
-    const a = fast(steps, i, CONFIG, features, leaders, next);
-    const { score: b } = replay(steps.slice(i, i + BARS));
+  for (let i = 0; i + BARS <= input.length; i += 31) {
+    const a = fast(input, i, CONFIG, features, leaders, next);
+    const { score: b } = replay(input.slice(i, i + BARS));
     for (const key of Object.keys(a)) {
       if (a[key] !== b[key]) throw new Error(`Window ${i} ${key}: ${a[key]} vs ${b[key]}`);
     }
@@ -260,23 +240,24 @@ function verifyLadder() {
 }
 
 const method = process.argv[2];
-if (method === 'screen') screen();
-else if (method === 'verify-fast') verifyFast();
+if (method === 'neighbors') neighbors(Number(process.argv[3] ?? 0));
+else if (method === 'verify-fast') verifyFast(Number(process.argv[3] ?? 0));
 else if (method === 'verify-gaps') verifyGaps();
 else if (method === 'verify-ladder') verifyLadder();
 else if (method === 'exact') {
-  const staged = process.argv[3] === 't5';
+  const variant = process.argv[3] ?? 'u8';
+  if (!['u6', 'u7', 'u8'].includes(variant)) throw new Error('Expected u6, u7, or u8');
   const seed = Number(process.argv[4] ?? 0);
   const spikesOnly = process.argv[5] === 'wicks';
   const input = seed ? perturb(steps, seed, !spikesOnly) : steps;
-  console.log(JSON.stringify({ bot: staged ? 't5' : 'ensemble', seed, spikesOnly, ...exact(input, staged) }));
+  console.log(JSON.stringify({ bot: variant, seed, spikesOnly, ...exact(input, variant) }));
 } else if (method === 'practice') {
   const kit = url('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/');
   const practice = await loadPractice(kit);
-  for (const staged of [false, true]) {
-    const { score, engine } = replay(practice.steps, staged);
-    console.log({ staged, score, events: engine.log.filter(e => e.kind !== 'hold') });
+  for (const variant of ['u8', 'u7', 'u6']) {
+    const { score, engine } = replay(practice.steps, variant);
+    console.log({ variant, score, events: engine.log.filter(e => e.kind !== 'hold') });
   }
 } else {
-  throw new Error('Use screen, exact ensemble|t5 [seed] [wicks], practice, verify-fast, verify-gaps or verify-ladder');
+  throw new Error('Use neighbors [seed], exact u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps or verify-ladder');
 }
