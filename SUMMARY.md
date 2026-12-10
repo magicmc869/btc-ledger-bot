@@ -1,37 +1,37 @@
-# BTC Ledger round 3
+# BTC Ledger round 4
 
-The ensemble uses median-filtered 6/12/18-hour close breakouts, 0/20/50/~100% exposure, and an equity-peak brake. It exceeded 1.20 in 390 of 38,113 starts versus 219 for t5. The 208 holdout successes came from September 3–5 starts. April and September still supply the entire >1.20 tail. The new March episode cleared 1.10.
+The u8 ensemble adds a 45% close-efficiency filter and a 1.15% early drawdown brake after the first add. Clean holdout mean rose from 0.987948 to 0.991436 and P10 rose from 0.960849 to 0.969730. The >1.20 tail kept both episodes, with 387 versus 390 qualifying starts overall and 205 versus 208 in holdout.
 
-The house ledger replayed 288 steps per start, rolling by 15 minutes. All history has 38,113 starts and the 99-day holdout has 9,217. Rates are strict. Episode counts are in threshold order and merge consecutive qualifying starts at most 72 hours apart. Binance spot is the historical proxy for the Solana DEX pools.
+## Clean rolling replays
 
-| Clean split / bot | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| All / ensemble | 1.063% | 1.050% | 1.042% | 1.023% | 1.328763 | 1.211486 | 0.990991 | 0.968499 | 3/3/2/2 |
-| All / t5 staged | 1.141% | 1.112% | 1.078% | 0.575% | 1.231355 | 1.191676 | 0.993247 | 0.962606 | 4/3/2/2 |
-| Holdout / ensemble | 2.322% | 2.278% | 2.268% | 2.257% | 1.328763 | 1.250170 | 0.987948 | 0.960849 | 1/1/1/1 |
-| Holdout / t5 staged | 2.343% | 2.289% | 2.224% | 0.141% | 1.231355 | 1.191676 | 0.987877 | 0.945577 | 2/1/1/1 |
+| Split / bot | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| All / u8 | 1.055% | 1.042% | 1.034% | 1.015% | 1.328763 | 1.211486 | 0.992651 | 0.974014 | 3/3/2/2 |
+| All / u7 | 1.063% | 1.050% | 1.042% | 1.023% | 1.328763 | 1.211486 | 0.990991 | 0.968499 | 3/3/2/2 |
+| All / u6 | 1.396% | 1.097% | 1.086% | 1.031% | 1.269164 | 1.250269 | 0.992488 | 0.976433 | 8/3/2/2 |
+| Holdout / u8 | 2.289% | 2.246% | 2.235% | 2.224% | 1.328763 | 1.250170 | 0.991436 | 0.969730 | 1/1/1/1 |
+| Holdout / u7 | 2.322% | 2.278% | 2.268% | 2.257% | 1.328763 | 1.250170 | 0.987948 | 0.960849 | 1/1/1/1 |
+| Holdout / u6 | 2.593% | 2.452% | 2.441% | 2.257% | 1.269164 | 1.256183 | 0.990277 | 0.945615 | 4/1/1/1 |
 
-The ensemble met both pooled downside targets and the holdout P10 target. Holdout mean fell 0.002052 below 0.99. The first holdout replay motivated a tighter early brake, whose parameters were screened on training only. Treat the holdout as a reused chronological check.
+## Close and wick stress, seed 707
 
-## Noise stress
+| Split / bot | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| All / u8 | 1.044% | 1.031% | 1.026% | 1.002% | 1.326778 | 1.200899 | 0.992428 | 0.974346 | 3/3/2/2 |
+| All / u7 | 1.055% | 1.042% | 1.036% | 1.013% | 1.326778 | 1.202391 | 0.990700 | 0.971145 | 3/3/2/2 |
+| All / u6 | 1.422% | 1.060% | 1.050% | 1.034% | 1.264567 | 1.220908 | 0.992532 | 0.975428 | 8/3/2/2 |
+| Holdout / u8 | 2.257% | 2.224% | 2.213% | 2.213% | 1.326778 | 1.251116 | 0.992062 | 0.968496 | 1/1/1/1 |
+| Holdout / u7 | 2.300% | 2.268% | 2.257% | 2.257% | 1.326778 | 1.251116 | 0.988359 | 0.962199 | 1/1/1/1 |
+| Holdout / u6 | 2.604% | 2.300% | 2.289% | 2.268% | 1.264567 | 1.220908 | 0.990122 | 0.953190 | 4/1/1/1 |
 
-Seeded ±0.3% close noise and 2% wick spikes (1% of asset-bars per side). Opens stayed fixed and the ledger marked at the perturbed closes.
+The exact ledger scored 38,113 rolling 72h starts and 9,217 starts in the reused 99-day holdout. Every replay filled with zero rejected orders. Episode counts follow the threshold columns and merge qualifying starts up to 72h apart. April 23–25 and September 3–5 supplied u8's >1.20 starts. Only September fell in holdout. These overlapping Binance windows measure proxy performance. Four one-parameter neighbors kept clean holdout mean at 0.991026–0.991582 and the same >1.20 rate. [Method and neighborhood](STRATEGY.md#parameter-neighborhood)
 
-| Split / bot / seed | P(>1.05) | P(>1.10) | P(>1.15) | P(>1.20) | Max | P99 | Mean | P10 | Episodes |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|:---|
-| All / ensemble / 707 | 1.055% | 1.042% | 1.036% | 1.013% | 1.326778 | 1.202391 | 0.990700 | 0.971145 | 3/3/2/2 |
-| All / t5 staged / 707 | 1.123% | 1.112% | 1.105% | 1.073% | 1.234779 | 1.210183 | 0.993698 | 0.967218 | 3/2/2/2 |
-| Holdout / ensemble / 707 | 2.300% | 2.268% | 2.257% | 2.257% | 1.326778 | 1.251116 | 0.988359 | 0.962199 | 1/1/1/1 |
-| Holdout / t5 staged / 707 | 2.365% | 2.322% | 2.300% | 2.170% | 1.234779 | 1.225305 | 0.987507 | 0.945739 | 2/1/1/1 |
-| All / ensemble / 20261211 | 1.063% | 1.044% | 1.039% | 1.008% | 1.322752 | 1.200481 | 0.990310 | 0.968713 | 3/3/2/2 |
-| All / t5 staged / 20261211 | 1.078% | 1.068% | 1.047% | 0.031% | 1.223887 | 1.188512 | 0.992336 | 0.962590 | 3/2/2/1 |
-| Holdout / ensemble / 20261211 | 2.322% | 2.278% | 2.268% | 2.224% | 1.322752 | 1.246509 | 0.987078 | 0.960324 | 1/1/1/1 |
-| Holdout / t5 staged / 20261211 | 2.333% | 2.289% | 2.224% | 0.130% | 1.223887 | 1.188512 | 0.987880 | 0.952401 | 2/1/1/1 |
+## Official DEX practice grade
 
-Wicks alone left every ensemble result metric unchanged. Combined noise cut its full-history >1.20 count from 390 to 384–386 and mean by at most 0.000681. t5 ranged from 12 to 409 scores above 1.20. Holdout ensemble mean fell by at most 0.000870 and P10 by 0.000525.
+| Bot | Score (pBTC) | Final BTC | Max drawdown | Fills |
+|---|---:|---:|---:|---:|
+| u8 | 988,183,804,102 | 0.994694895308 | 0.6545% | 4 |
+| u7 | 990,127,128,568 | 0.996205855656 | 0.6101% | 4 |
+| u6 | 988,081,224,091 | 0.994199327819 | 0.6153% | 2 |
 
-## DEX practice and protocol
-
-Official `grade-local --driver process` scored the ensemble **990,127,128,568 pBTC**, with 0.996205855656 final BTC, 0.6101% drawdown, four RAY fills and zero rejections. The byte-for-byte regrade and trade bar passed. t5 scored **969,132,483,915 pBTC** with three fills and 1.6443% drawdown. The local grade did not include transcripts or priced cost.
-
-All historical ensemble replays filled and had zero rejected decisions. Both fallback orders filled in 2,048 legal-gap tests. The synthetic trend test exercised all three buy tiers and the equity brake. See [STRATEGY.md](STRATEGY.md) and the commands in [README.md](README.md).
+Official `grade-local --driver process` on Node 22.24.0 reproduced all three grades byte for byte and passed the trade bar with zero rejections. Local grading lacked transcripts and priced cost. The u8 fallback filled both legs in 2,048 legal-gap fixtures. Synthetic trends exercised all three buy tiers and both equity-brake regimes.

@@ -217,26 +217,37 @@ function verifyGaps() {
 function verifyLadder() {
   const start = 1_800_000 * STEP_MS;
   const flat = 10_000_000n;
-  const crash = 119;
-  let ray = flat;
-  const bars = Array.from({ length: BARS }, (_, k) => {
-    const open = ray;
-    if (k === crash) ray = ray * 960n / 1000n;
-    else if (k >= 20) ray = ray * 1002n / 1000n;
-    return ASSETS.map(asset => ({
-      asset, t: start + k * STEP_MS, o: asset === 'RAY' ? open : flat,
-      c: asset === 'RAY' ? ray : flat,
-    }));
-  });
-  const { engine } = replay(bars);
-  const fills = engine.log.filter(e => e.kind === 'fill');
-  if (fills.length !== 4 || fills.some(e => e.asset !== 'RAY')
-    || fills[0].btc !== SCALE / 5n || fills.slice(0, 3).some(e => e.side !== 'buy')
-    || fills[3].side !== 'sell' || fills[3].decided !== crash
-    || engine.log.some(e => e.kind === 'rejected')) {
-    throw new Error('Expected three RAY buys and one brake exit without re-entry');
+  const scenarios = [
+    { phase: 'early', crash: 84, keep: 987n },
+    { phase: 'established', crash: 119, keep: 960n },
+  ];
+  for (const { phase, crash, keep } of scenarios) {
+    let ray = flat;
+    const bars = Array.from({ length: BARS }, (_, k) => {
+      const open = ray;
+      if (k === crash) ray = ray * keep / 1000n;
+      else if (k >= 20) ray = ray * 1002n / 1000n;
+      return ASSETS.map(asset => ({
+        asset, t: start + k * STEP_MS, o: asset === 'RAY' ? open : flat,
+        c: asset === 'RAY' ? ray : flat,
+      }));
+    });
+    const { engine } = replay(bars);
+    const fills = engine.log.filter(e => e.kind === 'fill');
+    if (fills.length !== 4 || fills.some(e => e.asset !== 'RAY')
+      || fills[0].btc !== SCALE / 5n || fills.slice(0, 3).some(e => e.side !== 'buy')
+      || fills[3].side !== 'sell' || fills[3].decided !== crash
+      || engine.log.some(e => e.kind === 'rejected')) {
+      throw new Error('Expected three RAY buys and one brake exit without re-entry at step ' + crash);
+    }
+    if (phase === 'early') {
+      const { engine: original } = replay(bars, 'u8', { ...CONFIG, addedBrakeBps: CONFIG.initialBrakeBps });
+      if (original.log.some(e => e.kind === 'fill' && e.side === 'sell' && e.decided === crash)) {
+        throw new Error('The early crash should require the tighter brake after sizing up');
+      }
+    }
   }
-  console.log('Synthetic trend filled 20%, about 50%, and near-full exposure, then the equity brake exited and locked');
+  console.log('Synthetic trends filled all three buy tiers and exercised the early and established equity brakes');
 }
 
 const method = process.argv[2];
