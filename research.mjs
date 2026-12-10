@@ -51,8 +51,8 @@ function report(rows) {
 }
 
 function replay(bars, variant = 'u9', config = CONFIG) {
-  const bots = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Bot };
-  const bot = new bots[variant](config === CONFIG ? undefined : config);
+  const baselines = { u6: Staged, u7: Ensemble, u8: Filtered };
+  const bot = variant === 'u9' ? new Bot(config) : new baselines[variant]();
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
