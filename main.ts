@@ -45,7 +45,7 @@ export const CONFIG: Config = {
   maxImpulse: 0.03,
   peer: 0,
   harvestImpulse: 0.04,
-  add: 0.005,
+  add: 0.006,
   trailMin: 0.012,
   trailMax: 0.024,
   brakeBps: 250n,
@@ -57,7 +57,7 @@ export const CONFIG: Config = {
   minEfficiency: 0.475,
   reversalFloor: 0.004,
   reversalTrendWeight: 0.6,
-  probeLoss: 0.007,
+  probeLoss: 0.011,
 };
 
 export function warmup(config: Config): number {

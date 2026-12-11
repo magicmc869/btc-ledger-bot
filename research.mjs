@@ -5,6 +5,7 @@ import { Bot as Ensemble } from '../u7/main.ts';
 import { Bot as Filtered } from '../u8/main.ts';
 import { Bot as Reversal } from '../u9/main.ts';
 import { Bot as Probe } from '../u10/main.ts';
+import { Bot as Round7 } from '../u11/main.ts';
 import { ASSETS, Bot, CONFIG, FALLBACK_STEP, LAST_ORDER, STEP_MS, History, Portfolio, choose, warmup } from './main.ts';
 
 const SCALE = 1_000_000_000_000n;
@@ -52,10 +53,10 @@ function report(rows) {
   };
 }
 
-const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe };
+const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe, u11: Round7 };
 
-function replay(bars, variant = 'u11', config = CONFIG) {
-  const bot = variant === 'u11' ? new Bot(config) : new baselines[variant]();
+function replay(bars, variant = 'u12', config = CONFIG) {
+  const bot = variant === 'u12' ? new Bot(config) : new baselines[variant]();
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
@@ -152,18 +153,15 @@ function compact(s) {
 function neighbors(seed) {
   const input = seed ? perturb(steps, seed) : steps;
   if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
-  const [short, medium, long] = CONFIG.lookbacks;
   const variants = [
-    ['selected', {}],
-    ['long lookback -1 bar', { lookbacks: [short, medium, long - 1] }],
-    ['long lookback +1 bar', { lookbacks: [short, medium, long + 1] }],
-    ['reversal floor -2 bp', { reversalFloor: CONFIG.reversalFloor - 0.0002 }],
-    ['reversal floor +2 bp', { reversalFloor: CONFIG.reversalFloor + 0.0002 }],
-    ['entry impulse cap -20 bp', { maxImpulse: CONFIG.maxImpulse - 0.002 }],
-    ['entry impulse cap +20 bp', { maxImpulse: CONFIG.maxImpulse + 0.002 }],
-    ['without entry impulse cap', { maxImpulse: Infinity }],
-    ['two campaigns', { campaigns: 2 }],
-    ['u10 settings', { lookbacks: [24, 48, 58], reversalFloor: 0.0035, maxImpulse: Infinity, campaigns: 2 }],
+    ['u12', {}],
+    ['add 0.55%', { add: 0.0055 }],
+    ['add 0.65%', { add: 0.0065 }],
+    ['probe loss 1.0%', { probeLoss: 0.010 }],
+    ['probe loss 1.2%', { probeLoss: 0.012 }],
+    ['u11 adds', { add: 0.005 }],
+    ['u11 probe loss', { probeLoss: 0.007 }],
+    ['u11', { add: 0.005, probeLoss: 0.007 }],
   ];
   for (const [variant, options] of variants) {
     const config = { ...CONFIG, ...options };
@@ -242,7 +240,7 @@ function verifyLadder() {
         c: asset === 'RAY' ? ray : flat,
       }));
     });
-    const { engine } = replay(bars, 'u11', brakeConfig);
+    const { engine } = replay(bars, 'u12', brakeConfig);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills.length !== 4 || fills.some(e => e.asset !== 'RAY')
       || fills[0].btc !== SCALE / 5n || fills.slice(0, 3).some(e => e.side !== 'buy')
@@ -251,7 +249,7 @@ function verifyLadder() {
       throw new Error('Expected three RAY buys and one brake exit without re-entry at step ' + crash);
     }
     if (phase === 'early') {
-      const { engine: original } = replay(bars, 'u11', {
+      const { engine: original } = replay(bars, 'u12', {
         ...brakeConfig, addedBrakeBps: CONFIG.initialBrakeBps,
       });
       if (original.log.some(e => e.kind === 'fill' && e.side === 'sell' && e.decided === crash)) {
@@ -277,7 +275,7 @@ function verifyImpulseCap() {
     }));
   });
   for (const [maxImpulse, earliest, latest] of [[CONFIG.maxImpulse, 83, 100], [Infinity, 74, 79]]) {
-    const { engine } = replay(bars, 'u11', { ...CONFIG, maxImpulse });
+    const { engine } = replay(bars, 'u12', { ...CONFIG, maxImpulse });
     const fill = engine.log.find(e => e.kind === 'fill');
     if (fill?.asset !== 'RAY' || fill.side !== 'buy' || fill.step < earliest || fill.step > latest) {
       throw new Error('Unexpected entry while verifying the impulse cap');
@@ -312,7 +310,7 @@ function verifyReversal() {
     [strongTrend, { ...CONFIG, reversalTrendWeight: 0 }, 81],
   ];
   for (const [bars, config, exitStep] of cases) {
-    const { engine } = replay(bars, 'u11', config);
+    const { engine } = replay(bars, 'u12', config);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].decided !== 73
       || fills.find(e => e.side === 'sell')?.decided !== exitStep
@@ -330,7 +328,7 @@ function verifyProbe() {
   const bars = Array.from({ length: BARS }, (_, k) => {
     const open = ray;
     if (k >= 55 && k <= 68) ray = ray * 1002n / 1000n;
-    if (k === 84) ray = ray * 990n / 1000n;
+    if (k === 84) ray = ray * 986n / 1000n;
     return ASSETS.map(asset => ({
       asset, t: start + k * STEP_MS, o: asset === 'RAY' ? open : flat,
       c: asset === 'RAY' ? ray : flat,
@@ -339,7 +337,7 @@ function verifyProbe() {
   const config = { ...CONFIG, reversalFloor: Infinity };
   const cases = [[config, 86], [{ ...config, probeLoss: Infinity }, undefined]];
   for (const [options, exitStep] of cases) {
-    const { engine } = replay(bars, 'u11', options);
+    const { engine } = replay(bars, 'u12', options);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].btc !== SCALE / 5n
       || fills.length !== (exitStep ? 2 : 1) || fills.find(e => e.side === 'sell')?.step !== exitStep
@@ -359,8 +357,8 @@ else if (method === 'verify-impulse-cap') verifyImpulseCap();
 else if (method === 'verify-reversal') verifyReversal();
 else if (method === 'verify-probe') verifyProbe();
 else if (method === 'exact') {
-  const variant = process.argv[3] ?? 'u11';
-  if (variant !== 'u11' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u6 through u11');
+  const variant = process.argv[3] ?? 'u12';
+  if (variant !== 'u12' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u6 through u12');
   const seed = Number(process.argv[4] ?? 0);
   const spikesOnly = process.argv[5] === 'wicks';
   const input = seed ? perturb(steps, seed, !spikesOnly) : steps;
@@ -368,10 +366,10 @@ else if (method === 'exact') {
 } else if (method === 'practice') {
   const kit = url('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/');
   const practice = await loadPractice(kit);
-  for (const variant of ['u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
+  for (const variant of ['u12', 'u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
     const { score, engine } = replay(practice.steps, variant);
     console.log({ variant, score, events: engine.log.filter(e => e.kind !== 'hold') });
   }
 } else {
-  throw new Error('Use neighbors [seed], exact u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-impulse-cap, verify-reversal or verify-probe');
+  throw new Error('Use neighbors [seed], exact u12|u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-impulse-cap, verify-reversal or verify-probe');
 }
