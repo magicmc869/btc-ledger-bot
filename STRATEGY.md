@@ -34,3 +34,20 @@ The published comparisons use the house integer ledger. Stress applies uniform d
 ## Parameter neighborhood
 
 The screening replay skips flat-equity spans. The exact comparison uses the official ledger on every 72-hour start. The neighborhood varies the probe loss and add thresholds individually and measures the effect of restoring each u11 threshold. The commands in [README.md](README.md) reproduce the comparisons.
+
+| Variant | Clean holdout mean | Clean holdout P10 | Clean >1.20 starts all / holdout | Noisy holdout >1.20 starts (707 / 20261211 / 372104) |
+|---|---:|---:|:---:|:---:|
+| u12 | 0.997229 | 0.976937 | 421 / 221 | 222 / 212 / 222 |
+| add 0.60% | 0.997234 | 0.976937 | 421 / 221 | 222 / 212 / 222 |
+| add 0.62% | 0.997230 | 0.976937 | 421 / 221 | 222 / 212 / 222 |
+| add 0.63% | 0.997230 | 0.976937 | 421 / 221 | 222 / 212 / 222 |
+| add 0.65% | 0.997280 | 0.978732 | 421 / 221 | 222 / 212 / 218 |
+| probe loss 1.05% | 0.997269 | 0.976937 | 421 / 221 | 221 / 212 / 222 |
+| probe loss 1.15% | 0.997229 | 0.976937 | 421 / 221 | 222 / 212 / 222 |
+| u11 adds | 0.996733 | 0.972655 | 421 / 221 | 221 / 212 / 222 |
+| u11 probe loss | 0.997304 | 0.976937 | 420 / 220 | 221 / 211 / 220 |
+| u11 | 0.996807 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+
+Both adjacent add thresholds and both adjacent probe loss thresholds preserve the clean improvements. The 0.60% neighbor falls below the u11 holdout mean on seed 707. At 0.65%, the tail count falls to 218 on seed 372104. Both breakouts and the clean March result survive the one-parameter changes.
+
+The fast replay matched all reported ledger score fields on 1,230 sampled starts per input. The published u10, u11 and u12 comparisons use the exact ledger.
