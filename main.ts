@@ -16,6 +16,8 @@ const SELL = '{"action":"sell","pct":100}';
 
 type Config = {
   lookbacks: readonly [number, number, number];
+  earlyVoteBars: number;
+  closeMeanWeight: number;
   move: number;
   buffer: number;
   impulse: number;
@@ -23,11 +25,14 @@ type Config = {
   peer: number;
   harvestImpulse: number;
   add: number;
+  addMomentum2h: number;
+  fullMomentum4h: number;
   trailMin: number;
   trailMax: number;
   brakeBps: bigint;
   initialBrakeBps: bigint;
   addedBrakeBps: bigint;
+  fullBrakeBps: bigint;
   brakeUnlockGain: bigint;
   harvest: number;
   campaigns: number;
@@ -39,6 +44,8 @@ type Config = {
 
 export const CONFIG: Config = {
   lookbacks: [24, 48, 56],
+  earlyVoteBars: 4,
+  closeMeanWeight: 0.35,
   move: 0.05,
   buffer: 0.005,
   impulse: 0.004,
@@ -46,11 +53,14 @@ export const CONFIG: Config = {
   peer: 0,
   harvestImpulse: 0.04,
   add: 0.00625,
+  addMomentum2h: 0.012,
+  fullMomentum4h: 0.034,
   trailMin: 0.012,
   trailMax: 0.024,
   brakeBps: 250n,
   initialBrakeBps: 150n,
   addedBrakeBps: 105n,
+  fullBrakeBps: 120n,
   brakeUnlockGain: 200n,
   harvest: 0.21,
   campaigns: 1,
@@ -61,7 +71,7 @@ export const CONFIG: Config = {
 };
 
 export function warmup(config: Config): number {
-  return Math.max(48, config.lookbacks[2]) + 2;
+  return Math.max(48, config.lookbacks[1], config.lookbacks[2] - config.earlyVoteBars) + 2;
 }
 
 type Feature = {
@@ -94,11 +104,13 @@ export class History {
   private distance = 0;
   private readonly lookbacks: Config['lookbacks'];
   private readonly ready: number;
+  private readonly meanWeight: number;
 
   constructor(config: Config) {
     this.lookbacks = config.lookbacks;
     this.ready = warmup(config);
-    this.closes = new Float64Array(this.ready + 1);
+    this.meanWeight = config.closeMeanWeight;
+    this.closes = new Float64Array(Math.max(this.ready, config.lookbacks[2] + 2) + 1);
     this.path = new Float64Array(this.closes.length);
   }
 
@@ -113,7 +125,12 @@ export class History {
     const slot = count % closes.length;
     const rangeSlot = count % 8;
     const at = (offset: number) => closes[(count + closes.length - offset) % closes.length];
-    const close = count < 2 ? rawClose : median(this.prev2, this.prev, rawClose);
+    let close = rawClose;
+    if (count >= 2) {
+      const middle = median(this.prev2, this.prev, rawClose);
+      const mean = (this.prev2 + this.prev + rawClose) / 3;
+      close = middle + this.meanWeight * (mean - middle);
+    }
     this.prev2 = this.prev;
     this.prev = rawClose;
     // Capped and rounded absolute returns limit spikes and make rolling sums exact.
@@ -129,6 +146,7 @@ export class History {
       const nearHighs = [];
       const gains = [];
       for (const lookback of this.lookbacks) {
+        if (count < lookback + 2) break;
         for (; offset <= lookback; offset++) high = Math.max(high, at(offset));
         nearHighs.push(close - high);
         gains.push(close - at(lookback));
@@ -154,7 +172,7 @@ const MOVE_WEIGHTS = [0.47, 0.72, 1];
 
 function votes(f: Feature, config: Config): number {
   let count = 0;
-  for (let i = 0; i < MOVE_WEIGHTS.length; i++) {
+  for (let i = 0; i < f.gains.length; i++) {
     if (f.nearHighs[i] >= -config.buffer && f.gains[i] >= config.move * MOVE_WEIGHTS[i]) count++;
   }
   return count;
@@ -260,7 +278,8 @@ export class Portfolio {
   private mark(equity: bigint, stage = 0) {
     if (equity > this.peak) this.peak = equity;
     const cfg = this.config;
-    const earlyBrake = stage >= 2 ? cfg.addedBrakeBps : cfg.initialBrakeBps;
+    const earlyBrake = stage >= 3 ? cfg.fullBrakeBps
+      : stage === 2 ? cfg.addedBrakeBps : cfg.initialBrakeBps;
     const brake = this.peak * 10_000n >= SCALE * (10_000n + cfg.brakeUnlockGain)
       ? cfg.brakeBps : earlyBrake;
     if (equity * 10_000n <= this.peak * (10_000n - brake)) this.locked = true;
@@ -324,6 +343,8 @@ export class Portfolio {
     }
 
     if (observedStep <= LAST_ENTRY && p.stage < 3 && feature && feature.r4 > 0
+      && feature.r8 >= cfg.addMomentum2h
+      && (p.stage === 1 || feature.r16 >= cfg.fullMomentum4h)
       && p.peak - logClose <= cfg.buffer && logClose - p.entry >= cfg.add * p.stage) {
       const requiredVotes = p.stage + 1;
       if (votes(feature, cfg) >= requiredVotes) {

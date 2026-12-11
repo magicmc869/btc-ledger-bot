@@ -6,6 +6,7 @@ import { Bot as Filtered } from '../u8/main.ts';
 import { Bot as Reversal } from '../u9/main.ts';
 import { Bot as Probe } from '../u10/main.ts';
 import { Bot as Round7 } from '../u11/main.ts';
+import { Bot as Round8 } from '../u12/main.ts';
 import { ASSETS, Bot, CONFIG, FALLBACK_STEP, LAST_ORDER, STEP_MS, History, Portfolio, choose, warmup } from './main.ts';
 
 const SCALE = 1_000_000_000_000n;
@@ -53,10 +54,10 @@ function report(rows) {
   };
 }
 
-const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe, u11: Round7 };
+const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe, u11: Round7, u12: Round8 };
 
-function replay(bars, variant = 'u12', config = CONFIG) {
-  const bot = variant === 'u12' ? new Bot(config) : new baselines[variant]();
+function replay(bars, variant = 'u13', config = CONFIG) {
+  const bot = variant === 'u13' ? new Bot(config) : new baselines[variant]();
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
@@ -86,14 +87,25 @@ function leaderSeries(config, features) {
   return { leaders, next };
 }
 
-// For training on the complete Binance grid, skip the flat-equity spans between signals.
-function fast(input, i, config, features, leaders, next) {
+function prepare(input, config) {
+  const features = featuresAcross(input, config);
+  const full = leaderSeries(config, features);
+  const fullWarmup = warmup({ ...config, earlyVoteBars: 0 });
+  const early = warmup(config) < fullWarmup ? features.map(step => step.map(f => f && ({
+    ...f, nearHighs: f.nearHighs.slice(0, 2), gains: f.gains.slice(0, 2),
+  }))) : undefined;
+  return { features, full, fullWarmup, early: early && { features: early, ...leaderSeries(config, early) } };
+}
+
+// On the complete Binance grid, skip flat-equity spans between signals.
+function fast(input, i, config, { features, full, fullWarmup, early }) {
   const portfolio = new Portfolio(config);
   const curve = [SCALE];
   let latestClose;
   const end = i + BARS - 1;
   const entryEnd = i + FALLBACK_STEP - 4;
   const fallbackStart = i + FALLBACK_STEP - 1;
+  const firstFull = i + fullWarmup;
   let k = i + warmup(config) + 1;
   while (k <= end) {
     const t = input[k][0].t;
@@ -101,17 +113,22 @@ function fast(input, i, config, features, leaders, next) {
     const held = portfolio.position?.asset ?? portfolio.order?.asset;
     if (!held && k < fallbackStart) {
       const eligible = k + Math.max(0, (portfolio.entryTime() - t) / STEP_MS);
-      const entry = eligible <= entryEnd ? next[eligible] : fallbackStart;
+      const earlyEntry = early && eligible <= firstFull ? early.next[eligible] : Infinity;
+      const fullStart = early ? Math.max(eligible, firstFull + 1) : eligible;
+      const fullEntry = fullStart <= entryEnd ? full.next[fullStart] : Infinity;
+      const entry = Math.min(earlyEntry <= firstFull ? earlyEntry : Infinity, fullEntry);
       if (entry !== k) {
-        k = Math.min(entry, fallbackStart);
+        k = entry <= entryEnd ? entry : fallbackStart;
         continue;
       }
     }
     if (!held && k >= fallbackStart && portfolio.trades) break;
-    const asset = held ?? (k < fallbackStart ? leaders[k] : 'ETH');
+    const leader = (early && k <= firstFull ? early : full).leaders[k];
+    const asset = held ?? (k < fallbackStart ? leader : 'ETH');
     const a = ASSETS.indexOf(asset);
     const { o, c } = input[k][a];
-    portfolio.decide(asset, t, o, c, features[k][a], k <= entryEnd ? leaders[k] : undefined,
+    const feature = (early && k < firstFull ? early.features : features)[k][a];
+    portfolio.decide(asset, t, o, c, feature, k <= entryEnd ? leader : undefined,
       k - i + 1, k - i <= LAST_ORDER);
     const p = portfolio.position;
     latestClose = c;
@@ -154,24 +171,28 @@ function neighbors(seed) {
   const input = seed ? perturb(steps, seed) : steps;
   if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
   const variants = [
-    ['u12', {}],
-    ['add 0.60%', { add: 0.006 }],
-    ['add 0.62%', { add: 0.0062 }],
-    ['add 0.63%', { add: 0.0063 }],
-    ['add 0.65%', { add: 0.0065 }],
-    ['probe loss 1.05%', { probeLoss: 0.0105 }],
-    ['probe loss 1.15%', { probeLoss: 0.0115 }],
-    ['u11 adds', { add: 0.005 }],
-    ['u11 probe loss', { probeLoss: 0.007 }],
-    ['u11', { add: 0.005, probeLoss: 0.007 }],
+    ['u13', {}],
+    ['close mean 33%', { closeMeanWeight: 0.33 }],
+    ['close mean 37%', { closeMeanWeight: 0.37 }],
+    ['early votes 3 bars', { earlyVoteBars: 3 }],
+    ['early votes 5 bars', { earlyVoteBars: 5 }],
+    ['add momentum 1.1%', { addMomentum2h: 0.011 }],
+    ['add momentum 1.3%', { addMomentum2h: 0.013 }],
+    ['full momentum 3.3%', { fullMomentum4h: 0.033 }],
+    ['full momentum 3.5%', { fullMomentum4h: 0.035 }],
+    ['full brake 1.18%', { fullBrakeBps: 118n }],
+    ['full brake 1.22%', { fullBrakeBps: 122n }],
+    ['u12', { closeMeanWeight: 0, earlyVoteBars: 0, addMomentum2h: -Infinity,
+      fullMomentum4h: -Infinity, fullBrakeBps: 105n }],
+    ['u11', { closeMeanWeight: 0, earlyVoteBars: 0, addMomentum2h: -Infinity,
+      fullMomentum4h: -Infinity, fullBrakeBps: 105n, add: 0.005, probeLoss: 0.007 }],
   ];
   for (const [variant, options] of variants) {
     const config = { ...CONFIG, ...options };
-    const features = featuresAcross(input, config);
-    const { leaders, next } = leaderSeries(config, features);
+    const prepared = prepare(input, config);
     const rows = [];
     for (let i = 0; i + BARS <= input.length; i++) {
-      rows.push({ i, ...fast(input, i, config, features, leaders, next) });
+      rows.push({ i, ...fast(input, i, config, prepared) });
     }
     const { all, training, holdout } = report(rows);
     console.log(JSON.stringify({ variant, seed, all: compact(all), training: compact(training), holdout: compact(holdout) }));
@@ -180,10 +201,9 @@ function neighbors(seed) {
 
 function verifyFast(seed) {
   const input = seed ? perturb(steps, seed) : steps;
-  const features = featuresAcross(input, CONFIG);
-  const { leaders, next } = leaderSeries(CONFIG, features);
+  const prepared = prepare(input, CONFIG);
   for (let i = 0; i + BARS <= input.length; i += 31) {
-    const a = fast(input, i, CONFIG, features, leaders, next);
+    const a = fast(input, i, CONFIG, prepared);
     const { score: b } = replay(input.slice(i, i + BARS));
     for (const key of Object.keys(a)) {
       if (a[key] !== b[key]) throw new Error(`Window ${i} ${key}: ${a[key]} vs ${b[key]}`);
@@ -228,7 +248,7 @@ function verifyLadder() {
   const flat = 10_000_000n;
   const brakeConfig = { ...CONFIG, lookbacks: [24, 48, 58] };
   const scenarios = [
-    { phase: 'early', crash: 76, keep: 987n },
+    { phase: 'early', crash: 70, keep: 987n },
     { phase: 'established', crash: 119, keep: 960n },
   ];
   for (const { phase, crash, keep } of scenarios) {
@@ -236,13 +256,13 @@ function verifyLadder() {
     const bars = Array.from({ length: BARS }, (_, k) => {
       const open = ray;
       if (k === crash) ray = ray * keep / 1000n;
-      else if (k >= 20) ray = ray * 1002n / 1000n;
+      else if (k >= 20) ray = ray * 10022n / 10000n;
       return ASSETS.map(asset => ({
         asset, t: start + k * STEP_MS, o: asset === 'RAY' ? open : flat,
         c: asset === 'RAY' ? ray : flat,
       }));
     });
-    const { engine } = replay(bars, 'u12', brakeConfig);
+    const { engine } = replay(bars, 'u13', brakeConfig);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills.length !== 4 || fills.some(e => e.asset !== 'RAY')
       || fills[0].btc !== SCALE / 5n || fills.slice(0, 3).some(e => e.side !== 'buy')
@@ -251,8 +271,9 @@ function verifyLadder() {
       throw new Error('Expected three RAY buys and one brake exit without re-entry at step ' + crash);
     }
     if (phase === 'early') {
-      const { engine: original } = replay(bars, 'u12', {
+      const { engine: original } = replay(bars, 'u13', {
         ...brakeConfig, addedBrakeBps: CONFIG.initialBrakeBps,
+        fullBrakeBps: CONFIG.initialBrakeBps,
       });
       if (original.log.some(e => e.kind === 'fill' && e.side === 'sell' && e.decided === crash)) {
         throw new Error('The early crash should require the tighter brake after sizing up');
@@ -260,7 +281,7 @@ function verifyLadder() {
     }
   }
 
-  console.log('Synthetic trends exercised all three buy tiers and both equity brakes');
+  console.log('Synthetic trends exercised all three buy tiers and the early and established equity brakes');
 }
 
 function verifyImpulseCap() {
@@ -276,8 +297,8 @@ function verifyImpulseCap() {
       c: asset === 'RAY' ? ray : flat,
     }));
   });
-  for (const [maxImpulse, earliest, latest] of [[CONFIG.maxImpulse, 83, 100], [Infinity, 74, 79]]) {
-    const { engine } = replay(bars, 'u12', { ...CONFIG, maxImpulse });
+  for (const [maxImpulse, earliest, latest] of [[CONFIG.maxImpulse, 80, 100], [Infinity, 74, 79]]) {
+    const { engine } = replay(bars, 'u13', { ...CONFIG, maxImpulse });
     const fill = engine.log.find(e => e.kind === 'fill');
     if (fill?.asset !== 'RAY' || fill.side !== 'buy' || fill.step < earliest || fill.step > latest) {
       throw new Error('Unexpected entry while verifying the impulse cap');
@@ -312,7 +333,7 @@ function verifyReversal() {
     [strongTrend, { ...CONFIG, reversalTrendWeight: 0 }, 81],
   ];
   for (const [bars, config, exitStep] of cases) {
-    const { engine } = replay(bars, 'u12', config);
+    const { engine } = replay(bars, 'u13', config);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].decided !== 73
       || fills.find(e => e.side === 'sell')?.decided !== exitStep
@@ -337,9 +358,9 @@ function verifyProbe() {
     }));
   });
   const config = { ...CONFIG, reversalFloor: Infinity };
-  const cases = [[config, 86], [{ ...config, probeLoss: Infinity }, undefined]];
+  const cases = [[config, 87], [{ ...config, probeLoss: Infinity }, undefined]];
   for (const [options, exitStep] of cases) {
-    const { engine } = replay(bars, 'u12', options);
+    const { engine } = replay(bars, 'u13', options);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].btc !== SCALE / 5n
       || fills.length !== (exitStep ? 2 : 1) || fills.find(e => e.side === 'sell')?.step !== exitStep
@@ -359,8 +380,8 @@ else if (method === 'verify-impulse-cap') verifyImpulseCap();
 else if (method === 'verify-reversal') verifyReversal();
 else if (method === 'verify-probe') verifyProbe();
 else if (method === 'exact') {
-  const variant = process.argv[3] ?? 'u12';
-  if (variant !== 'u12' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u6 through u12');
+  const variant = process.argv[3] ?? 'u13';
+  if (variant !== 'u13' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u6 through u13');
   const seed = Number(process.argv[4] ?? 0);
   const spikesOnly = process.argv[5] === 'wicks';
   const input = seed ? perturb(steps, seed, !spikesOnly) : steps;
@@ -368,10 +389,10 @@ else if (method === 'exact') {
 } else if (method === 'practice') {
   const kit = url('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/');
   const practice = await loadPractice(kit);
-  for (const variant of ['u12', 'u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
+  for (const variant of ['u13', 'u12', 'u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
     const { score, engine } = replay(practice.steps, variant);
     console.log({ variant, score, events: engine.log.filter(e => e.kind !== 'hold') });
   }
 } else {
-  throw new Error('Use neighbors [seed], exact u12|u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-impulse-cap, verify-reversal or verify-probe');
+  throw new Error('Use neighbors [seed], exact u13|u12|u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-impulse-cap, verify-reversal or verify-probe');
 }

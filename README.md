@@ -10,15 +10,15 @@ A deterministic BTC-relative breakout bot for make.fun's ETH, SOL and RAY replay
 node main.ts < ../infra/data/practice-btc.ndjson
 ```
 
-[STRATEGY.md](STRATEGY.md) explains the close-based votes, entry impulse cap, probe stop, reversal exit and equity brake. [SUMMARY.md](SUMMARY.md) compares u12, u11 and u10. The research script uses the sibling Binance archive and the official house ledger from this workspace. Only the research script needs the sibling directories.
+[STRATEGY.md](STRATEGY.md) explains the close filter, breakout votes, position sizing and exits. [SUMMARY.md](SUMMARY.md) compares u13, u12 and u11. The research script uses the sibling Binance archive and the official house ledger from this workspace.
 
 ```sh
-for bot in u12 u11 u10; do
-  for seed in 0 707 20261211 372104; do
+for bot in u13 u12 u11; do
+  for seed in 0 707 20261211 372104 17 8101 256016; do
     node research.mjs exact "$bot" "$seed"
   done
 done
-for seed in 0 707 20261211 372104; do
+for seed in 0 707 20261211 372104 17 8101 256016; do
   node research.mjs neighbors "$seed"
   node research.mjs verify-fast "$seed"
 done
@@ -29,8 +29,9 @@ node research.mjs verify-reversal
 node research.mjs verify-probe
 ```
 
-From the practice kit directory, grade the committed bot with the official process driver.
+From this directory, grade the committed bot with the official process driver.
 
 ```sh
-node cli/makefun.mjs grade-local --kit . --bot /home/box/bounties/btc-ledger/u12 --driver process
+kit=$(realpath ../kit/*-kit)
+node "$kit/cli/makefun.mjs" grade-local --kit "$kit" --bot "$PWD" --driver process
 ```
