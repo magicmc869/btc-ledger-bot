@@ -155,10 +155,12 @@ function neighbors(seed) {
   if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
   const variants = [
     ['u12', {}],
-    ['add 0.55%', { add: 0.0055 }],
+    ['add 0.60%', { add: 0.006 }],
+    ['add 0.62%', { add: 0.0062 }],
+    ['add 0.63%', { add: 0.0063 }],
     ['add 0.65%', { add: 0.0065 }],
-    ['probe loss 1.0%', { probeLoss: 0.010 }],
-    ['probe loss 1.2%', { probeLoss: 0.012 }],
+    ['probe loss 1.05%', { probeLoss: 0.0105 }],
+    ['probe loss 1.15%', { probeLoss: 0.0115 }],
     ['u11 adds', { add: 0.005 }],
     ['u11 probe loss', { probeLoss: 0.007 }],
     ['u11', { add: 0.005, probeLoss: 0.007 }],
@@ -328,7 +330,7 @@ function verifyProbe() {
   const bars = Array.from({ length: BARS }, (_, k) => {
     const open = ray;
     if (k >= 55 && k <= 68) ray = ray * 1002n / 1000n;
-    if (k === 84) ray = ray * 986n / 1000n;
+    if (k === 84) ray = ray * 989n / 1000n;
     return ASSETS.map(asset => ({
       asset, t: start + k * STEP_MS, o: asset === 'RAY' ? open : flat,
       c: asset === 'RAY' ? ray : flat,

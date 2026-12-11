@@ -45,7 +45,7 @@ export const CONFIG: Config = {
   maxImpulse: 0.03,
   peer: 0,
   harvestImpulse: 0.04,
-  add: 0.006,
+  add: 0.00625,
   trailMin: 0.012,
   trailMax: 0.024,
   brakeBps: 250n,
