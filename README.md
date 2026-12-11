@@ -10,17 +10,17 @@ A deterministic BTC-relative breakout bot for make.fun's ETH, SOL and RAY replay
 node main.ts < ../infra/data/practice-btc.ndjson
 ```
 
-[STRATEGY.md](STRATEGY.md) explains the bot. [SUMMARY.md](SUMMARY.md) compares u15b, u13 and u11. The research commands use the sibling Binance archive, baseline bots and official ledger from this workspace.
+[STRATEGY.md](STRATEGY.md) explains the bot. [SUMMARY.md](SUMMARY.md) compares u16b, u15b, u15 and u13. The research commands use the sibling Binance archive, baseline bots and official ledger from this workspace.
 
 ```sh
 node research.mjs compare 0
-node research.mjs exact u15b 0
+node research.mjs exact u16b 0
 node research.mjs neighbors 0
 node research.mjs verify-risk
 node research.mjs verify-gaps
 ```
 
-Pass a nonzero seed to `compare` for close noise. It replays every start through the house ledger and checks one in 31 starts against each full bot. `exact` runs the full bot on every candle for one strategy and seed.
+Pass a nonzero seed to `compare` for close noise. It also accepts comma-separated seeds and an optional `holdout` argument. It replays every start through the house ledger and checks one in 31 starts against each full bot. `exact` runs the full bot on every candle for one strategy and seed.
 
 From this directory, grade the committed bot with the official process driver.
 

@@ -8,7 +8,6 @@ type WireCandle = { asset: Asset; t: number; open: string; close: string };
 export const STEP_MS = 900_000;
 export const FALLBACK_STEP = 266;
 const LAST_ENTRY = FALLBACK_STEP - 3;
-const LAST_ADD = LAST_ENTRY + 4;
 // Up to ten leading timestamps can be absent across BTC and all three alt feeds.
 export const LAST_ORDER = 276;
 const SCALE = 1_000_000_000_000n;
@@ -18,6 +17,7 @@ const SELL = '{"action":"sell","pct":100}';
 type Config = {
   lookbacks: readonly [number, number, number];
   earlyVoteBars: number;
+  earlyLongVote: boolean;
   closeMeanWeight: number;
   move: number;
   buffer: number;
@@ -28,12 +28,11 @@ type Config = {
   harvestImpulse: number;
   add: number;
   addMomentum2h: number;
+  addFollowThrough: number;
   fullMomentum4h: number;
   trailMin: number;
   trailMax: number;
   addedTrailMultiple: number;
-  brakeNoiseBps: number;
-  brakeTrend4h: number;
   brakeBps: bigint;
   initialBrakeBps: bigint;
   addedBrakeBps: bigint;
@@ -49,29 +48,29 @@ type Config = {
 
 export const CONFIG: Config = {
   lookbacks: [24, 48, 56],
-  earlyVoteBars: 4,
+  earlyVoteBars: 8,
+  earlyLongVote: true,
   closeMeanWeight: 0.35,
   move: 0.05,
   buffer: 0.005,
-  impulse: 0.004,
+  impulse: 0,
   maxImpulse: 0.03,
   entryVolatility: 0.005,
   peer: 0,
   harvestImpulse: 0.04,
   add: 0.00625,
   addMomentum2h: 0.012,
+  addFollowThrough: 0.45,
   fullMomentum4h: 0.034,
   trailMin: 0.012,
   trailMax: 0.024,
-  addedTrailMultiple: 3.5,
-  brakeNoiseBps: 30,
-  brakeTrend4h: 0.04,
+  addedTrailMultiple: 5.5,
   brakeBps: 250n,
   initialBrakeBps: 150n,
-  addedBrakeBps: 75n,
-  fullBrakeBps: 120n,
+  addedBrakeBps: 65n,
+  fullBrakeBps: 140n,
   brakeUnlockGain: 200n,
-  harvest: 0.21,
+  harvest: 0.22,
   campaigns: 1,
   minEfficiency: 0.475,
   reversalFloor: 0.004,
@@ -184,6 +183,10 @@ function votes(f: Feature, config: Config): number {
   for (let i = 0; i < f.gains.length; i++) {
     if (f.nearHighs[i] >= -config.buffer && f.gains[i] >= config.move * MOVE_WEIGHTS[i]) count++;
   }
+  // Before the long vote has enough history, require its full gain over the middle horizon.
+  if (config.earlyLongVote && f.gains.length === 2 && count === 2 && f.gains[1] >= config.move) {
+    count++;
+  }
   return count;
 }
 
@@ -285,14 +288,14 @@ export class Portfolio {
     return '{"action":"buy","pct":' + pct + '}';
   }
 
-  private mark(equity: bigint, stage = 0, noiseAllowanceBps = 0) {
+  private mark(equity: bigint, stage = 0) {
     if (equity > this.peak) this.peak = equity;
     const cfg = this.config;
     const earlyBrake = stage >= 3 ? cfg.fullBrakeBps
       : stage === 2 ? cfg.addedBrakeBps : cfg.initialBrakeBps;
     const brake = this.peak * 10_000n >= SCALE * (10_000n + cfg.brakeUnlockGain)
       ? cfg.brakeBps : earlyBrake;
-    if (equity * 10_000n <= this.peak * (10_000n - brake - BigInt(noiseAllowanceBps))) {
+    if (equity * 10_000n <= this.peak * (10_000n - brake)) {
       this.locked = true;
     }
   }
@@ -328,11 +331,7 @@ export class Portfolio {
     const equity = this.cash + p.amount * close / SCALE;
     const rawClose = Math.log(Number(close));
     const logClose = feature?.close ?? rawClose;
-    // Strong four-hour trends get bounded tolerance for a raw close below the filtered close.
-    const noiseAllowanceBps = feature && feature.r16 > cfg.brakeTrend4h
-      ? Math.min(cfg.brakeNoiseBps, Math.max(0, Math.floor((logClose - rawClose) * 10_000)))
-      : 0;
-    this.mark(equity, p.stage, noiseAllowanceBps);
+    this.mark(equity, p.stage);
     if (!directionalOrderAllowed && !p.fallback) return HOLD;
 
     p.peak = Math.max(p.peak, logClose);
@@ -362,10 +361,11 @@ export class Portfolio {
       return SELL;
     }
 
-    if (observedStep <= LAST_ADD && p.stage < 3 && feature && feature.r4 > 0
+    if (observedStep <= LAST_ENTRY && p.stage < 3 && feature && feature.r4 > 0
       && feature.r8 >= cfg.addMomentum2h
       && (p.stage === 1 || feature.r16 >= cfg.fullMomentum4h)
-      && p.peak - logClose <= cfg.buffer && logClose - p.entry >= cfg.add * p.stage) {
+      && p.peak - logClose <= cfg.buffer
+      && logClose - p.entry >= Math.max(cfg.add * p.stage, cfg.addFollowThrough * feature.r8)) {
       const requiredVotes = p.stage + 1;
       if (votes(feature, cfg) >= requiredVotes) {
         // Floor the spend exactly as the ledger does and leave any sub-percent cash balance.
