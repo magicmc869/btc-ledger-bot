@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { loadBinance, loadPractice } from '../infra/candles.mjs';
 import { runLedger, scoreOf } from '../kit/harness-src/sim/btc-ledger/ledger.ts';
 import { Bot as Staged } from '../u6/main.ts';
@@ -5,7 +6,8 @@ import { Bot as Ensemble } from '../u7/main.ts';
 import { Bot as Filtered } from '../u8/main.ts';
 import { Bot as Reversal } from '../u9/main.ts';
 import { Bot as Probe } from '../u10/main.ts';
-import { Bot as Round7 } from '../u11/main.ts';
+import * as Round9 from '../u13/main.ts';
+import * as Round7 from '../u11/main.ts';
 import { Bot as Round8 } from '../u12/main.ts';
 import { ASSETS, Bot, CONFIG, FALLBACK_STEP, LAST_ORDER, STEP_MS, History, Portfolio, choose, warmup } from './main.ts';
 
@@ -54,10 +56,10 @@ function report(rows) {
   };
 }
 
-const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe, u11: Round7, u12: Round8 };
+const baselines = { u6: Staged, u7: Ensemble, u8: Filtered, u9: Reversal, u10: Probe, u11: Round7.Bot, u12: Round8, u13: Round9.Bot };
 
-function replay(bars, variant = 'u13', config = CONFIG) {
-  const bot = variant === 'u13' ? new Bot(config) : new baselines[variant]();
+function replay(bars, variant = 'u15b', config = CONFIG) {
+  const bot = variant === 'u15b' ? new Bot(config) : new baselines[variant]();
   return runLedger(ASSETS, bars, (_, c) => bot.decide(c.asset, c.t, c.o, c.c, c.h, c.l));
 }
 
@@ -70,13 +72,16 @@ function exact(input, variant) {
   return report(rows);
 }
 
-function featuresAcross(input, config) {
-  const histories = ASSETS.map(() => new History(config));
+const current = { CONFIG, History, Portfolio, choose, warmup };
+const comparisonModels = { u15b: current, u13: Round9, u11: Round7 };
+
+function featuresAcross(input, config, model) {
+  const histories = ASSETS.map(() => new model.History(config));
   return input.map(step => step.map((c, a) => histories[a].push(c.t, Math.log(Number(c.c)))));
 }
 
-function leaderSeries(config, features) {
-  const leaders = features.map((_, i) => i > 0 ? choose(features[i - 1], config) : undefined);
+function leaderSeries(config, features, model) {
+  const leaders = features.map((_, i) => i > 0 ? model.choose(features[i - 1], config) : undefined);
   const next = new Int32Array(features.length);
   let candidate = features.length;
   for (let k = features.length - 1; k >= 0; k--) {
@@ -87,26 +92,26 @@ function leaderSeries(config, features) {
   return { leaders, next };
 }
 
-function prepare(input, config) {
-  const features = featuresAcross(input, config);
-  const full = leaderSeries(config, features);
-  const fullWarmup = warmup({ ...config, earlyVoteBars: 0 });
-  const early = warmup(config) < fullWarmup ? features.map(step => step.map(f => f && ({
+function prepare(input, config, model = current) {
+  const features = featuresAcross(input, config, model);
+  const full = leaderSeries(config, features, model);
+  const fullWarmup = model.warmup({ ...config, earlyVoteBars: 0 });
+  const early = model.warmup(config) < fullWarmup ? features.map(step => step.map(f => f && ({
     ...f, nearHighs: f.nearHighs.slice(0, 2), gains: f.gains.slice(0, 2),
   }))) : undefined;
-  return { features, full, fullWarmup, early: early && { features: early, ...leaderSeries(config, early) } };
+  return { features, full, fullWarmup, early: early && { features: early, ...leaderSeries(config, early, model) } };
 }
 
 // On the complete Binance grid, skip flat-equity spans between signals.
-function fast(input, i, config, { features, full, fullWarmup, early }) {
-  const portfolio = new Portfolio(config);
+function fast(input, i, config, { features, full, fullWarmup, early }, model = current, trace) {
+  const portfolio = new model.Portfolio(config);
   const curve = [SCALE];
   let latestClose;
   const end = i + BARS - 1;
   const entryEnd = i + FALLBACK_STEP - 4;
   const fallbackStart = i + FALLBACK_STEP - 1;
   const firstFull = i + fullWarmup;
-  let k = i + warmup(config) + 1;
+  let k = i + model.warmup(config) + 1;
   while (k <= end) {
     const t = input[k][0].t;
     portfolio.expire(t);
@@ -128,8 +133,12 @@ function fast(input, i, config, { features, full, fullWarmup, early }) {
     const a = ASSETS.indexOf(asset);
     const { o, c } = input[k][a];
     const feature = (early && k < firstFull ? early.features : features)[k][a];
-    portfolio.decide(asset, t, o, c, feature, k <= entryEnd ? leader : undefined,
+    const action = portfolio.decide(asset, t, o, c, feature, k <= entryEnd ? leader : undefined,
       k - i + 1, k - i <= LAST_ORDER);
+    if (trace) {
+      trace.last = k;
+      if (action !== '{"action":"hold"}') trace.orders.set(k, { asset, action });
+    }
     const p = portfolio.position;
     latestClose = c;
     curve.push(portfolio.cash + (p ? p.amount * c / SCALE : 0n));
@@ -171,31 +180,72 @@ function neighbors(seed) {
   const input = seed ? perturb(steps, seed) : steps;
   if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
   const variants = [
-    ['u13', {}],
-    ['close mean 33%', { closeMeanWeight: 0.33 }],
-    ['close mean 37%', { closeMeanWeight: 0.37 }],
-    ['early votes 3 bars', { earlyVoteBars: 3 }],
-    ['early votes 5 bars', { earlyVoteBars: 5 }],
-    ['add momentum 1.1%', { addMomentum2h: 0.011 }],
-    ['add momentum 1.3%', { addMomentum2h: 0.013 }],
-    ['full momentum 3.3%', { fullMomentum4h: 0.033 }],
-    ['full momentum 3.5%', { fullMomentum4h: 0.035 }],
-    ['full brake 1.18%', { fullBrakeBps: 118n }],
-    ['full brake 1.22%', { fullBrakeBps: 122n }],
-    ['u12', { closeMeanWeight: 0, earlyVoteBars: 0, addMomentum2h: -Infinity,
-      fullMomentum4h: -Infinity, fullBrakeBps: 105n }],
-    ['u11', { closeMeanWeight: 0, earlyVoteBars: 0, addMomentum2h: -Infinity,
-      fullMomentum4h: -Infinity, fullBrakeBps: 105n, add: 0.005, probeLoss: 0.007 }],
+    ['u15b', {}],
+    ['entry cap 0.485%', { entryVolatility: 0.00485 }],
+    ['entry cap 0.515%', { entryVolatility: 0.00515 }],
+    ['post-add trail 3.25×', { addedTrailMultiple: 3.25 }],
+    ['post-add trail 3.75×', { addedTrailMultiple: 3.75 }],
+    ['raw-close allowance 20 bps', { brakeNoiseBps: 20 }],
+    ['first-add brake 65 bps', { addedBrakeBps: 65n }],
+    ['first-add brake 85 bps', { addedBrakeBps: 85n }],
+    ['raw-close allowance 40 bps', { brakeNoiseBps: 40 }],
+    ['no post-add reversal', { addedTrailMultiple: Infinity }],
+    ['no raw-close allowance', { brakeNoiseBps: 0 }],
+    ['no entry cap', { entryVolatility: Infinity }],
+    ['u13', {}, Round9],
   ];
-  for (const [variant, options] of variants) {
-    const config = { ...CONFIG, ...options };
-    const prepared = prepare(input, config);
+  for (const [variant, options, model = current] of variants) {
+    const config = { ...model.CONFIG, ...options };
+    const prepared = prepare(input, config, model);
     const rows = [];
     for (let i = 0; i + BARS <= input.length; i++) {
-      rows.push({ i, ...fast(input, i, config, prepared) });
+      rows.push({ i, ...fast(input, i, config, prepared, model) });
     }
     const { all, training, holdout } = report(rows);
     console.log(JSON.stringify({ variant, seed, all: compact(all), training: compact(training), holdout: compact(holdout) }));
+  }
+}
+
+function assertScore(actual, expected, label) {
+  for (const key of Object.keys(expected)) {
+    if (actual[key] !== expected[key]) {
+      throw new Error(`${label} ${key}: ${actual[key]} vs ${expected[key]}`);
+    }
+  }
+}
+
+function compare(seed) {
+  const input = seed ? perturb(steps, seed) : steps;
+  if (input.some(step => step.length !== ASSETS.length)) throw new Error('Incomplete Binance grid');
+  for (const [variant, model] of Object.entries(comparisonModels)) {
+    const prepared = prepare(input, model.CONFIG, model);
+    const rows = [];
+    for (let i = 0; i + BARS <= input.length; i++) {
+      const trace = { orders: new Map(), last: i };
+      const predicted = fast(input, i, model.CONFIG, prepared, model, trace);
+      const first = trace.orders.keys().next().value;
+      // Flat BTC-only margins contribute no drawdown. The slice begins at the
+      // first decision and ends after the last held close or final liquidation.
+      const { score, engine } = runLedger(ASSETS, input.slice(first ?? i, trace.last + 1), (k, c) => {
+        const decision = trace.orders.get((first ?? i) + k);
+        return decision?.asset === c.asset ? decision.action : '{"action":"hold"}';
+      });
+      const label = `${variant} seed ${seed} start ${i}`;
+      assertScore(predicted, score, label);
+      const rejected = engine.log.filter(e => e.kind === 'rejected').length;
+      if (i % 31 === 0) {
+        const whole = replay(input.slice(i, i + BARS), variant);
+        assertScore(score, whole.score, label);
+        const logged = (log, offset) => log.filter(e => e.kind !== 'hold').map(({ step, decided, ...e }) => ({
+          ...e, step: step + offset, ...(decided === undefined ? {} : { decided: decided + offset }),
+        }));
+        if (!isDeepStrictEqual(logged(engine.log, (first ?? i) - i), logged(whole.engine.log, 0))) {
+          throw new Error(`${label} log mismatch`);
+        }
+      }
+      rows.push({ i, ...score, rejected });
+    }
+    console.log(JSON.stringify({ bot: variant, seed, ...report(rows) }));
   }
 }
 
@@ -246,7 +296,9 @@ function verifyGaps() {
 function verifyLadder() {
   const start = 1_800_000 * STEP_MS;
   const flat = 10_000_000n;
-  const brakeConfig = { ...CONFIG, lookbacks: [24, 48, 58] };
+  const brakeConfig = {
+    ...CONFIG, lookbacks: [24, 48, 58], addedTrailMultiple: Infinity, brakeNoiseBps: 0,
+  };
   const scenarios = [
     { phase: 'early', crash: 70, keep: 987n },
     { phase: 'established', crash: 119, keep: 960n },
@@ -262,7 +314,7 @@ function verifyLadder() {
         c: asset === 'RAY' ? ray : flat,
       }));
     });
-    const { engine } = replay(bars, 'u13', brakeConfig);
+    const { engine } = replay(bars, 'u15b', brakeConfig);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills.length !== 4 || fills.some(e => e.asset !== 'RAY')
       || fills[0].btc !== SCALE / 5n || fills.slice(0, 3).some(e => e.side !== 'buy')
@@ -271,7 +323,7 @@ function verifyLadder() {
       throw new Error('Expected three RAY buys and one brake exit without re-entry at step ' + crash);
     }
     if (phase === 'early') {
-      const { engine: original } = replay(bars, 'u13', {
+      const { engine: original } = replay(bars, 'u15b', {
         ...brakeConfig, addedBrakeBps: CONFIG.initialBrakeBps,
         fullBrakeBps: CONFIG.initialBrakeBps,
       });
@@ -298,7 +350,7 @@ function verifyImpulseCap() {
     }));
   });
   for (const [maxImpulse, earliest, latest] of [[CONFIG.maxImpulse, 80, 100], [Infinity, 74, 79]]) {
-    const { engine } = replay(bars, 'u13', { ...CONFIG, maxImpulse });
+    const { engine } = replay(bars, 'u15b', { ...CONFIG, maxImpulse });
     const fill = engine.log.find(e => e.kind === 'fill');
     if (fill?.asset !== 'RAY' || fill.side !== 'buy' || fill.step < earliest || fill.step > latest) {
       throw new Error('Unexpected entry while verifying the impulse cap');
@@ -333,7 +385,7 @@ function verifyReversal() {
     [strongTrend, { ...CONFIG, reversalTrendWeight: 0 }, 81],
   ];
   for (const [bars, config, exitStep] of cases) {
-    const { engine } = replay(bars, 'u13', config);
+    const { engine } = replay(bars, 'u15b', config);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].decided !== 73
       || fills.find(e => e.side === 'sell')?.decided !== exitStep
@@ -360,7 +412,7 @@ function verifyProbe() {
   const config = { ...CONFIG, reversalFloor: Infinity };
   const cases = [[config, 87], [{ ...config, probeLoss: Infinity }, undefined]];
   for (const [options, exitStep] of cases) {
-    const { engine } = replay(bars, 'u13', options);
+    const { engine } = replay(bars, 'u15b', options);
     const fills = engine.log.filter(e => e.kind === 'fill');
     if (fills[0]?.asset !== 'RAY' || fills[0].side !== 'buy' || fills[0].btc !== SCALE / 5n
       || fills.length !== (exitStep ? 2 : 1) || fills.find(e => e.side === 'sell')?.step !== exitStep
@@ -371,17 +423,73 @@ function verifyProbe() {
   console.log('The failed probe exited at the next open after the filtered close crossed its loss limit');
 }
 
+function verifyRisk() {
+  // A candidate with a large gain and noisy closes is screened before ranking.
+  const feature = {
+    r4: 0.01, r8: 0.03, r16: 0.05, r48: 0.06, rawR4: 0.01,
+    nearHighs: [0, 0, 0], gains: [0.04, 0.05, 0.06], activity12h: 0.08,
+    meanAbsReturn: CONFIG.entryVolatility, close: Math.log(10_000_000),
+  };
+  const noisy = { ...feature, meanAbsReturn: feature.meanAbsReturn + 0.0001 };
+  if (choose([feature, feature, noisy], CONFIG) !== 'ETH'
+    || choose([feature, feature, { ...noisy, r48: 0.07 }], CONFIG) !== 'ETH'
+    || choose([undefined, feature, { ...feature, r48: 0.07 }], CONFIG) !== 'RAY') {
+    throw new Error('Expected the entry screen to exclude the noisy leader');
+  }
+
+  // Start a probe, then add at a rising close. A shallow loss of the filtered
+  // high with negative one-hour momentum stays inside the ordinary trail.
+  const config = {
+    ...CONFIG, addedBrakeBps: CONFIG.initialBrakeBps, brakeNoiseBps: 0,
+  };
+  const t = STEP_MS * 1_800_000;
+  const entry = 10_000_000n;
+  const add = 10_100_000n;
+  const high = 10_120_000n;
+  const dip = 10_075_000n;
+  function startAndAdd(options) {
+    const portfolio = new Portfolio(options);
+    portfolio.decide('RAY', t, entry, entry, feature, 'RAY', 74, true);
+    portfolio.decide('RAY', t + STEP_MS, entry, add,
+      { ...feature, close: Math.log(Number(add)) }, 'RAY', 75, true);
+    portfolio.decide('RAY', t + 2 * STEP_MS, add, high,
+      { ...feature, close: Math.log(Number(high)), r16: 0.02 }, 'RAY', 76, true);
+    if (portfolio.position?.stage !== 2) throw new Error('Expected the probe and first add to fill');
+    return portfolio;
+  }
+  for (const disable of [false, true]) {
+    const portfolio = startAndAdd(disable ? { ...config, addedTrailMultiple: Infinity } : config);
+    const action = portfolio.decide('RAY', t + 3 * STEP_MS, high, dip,
+      { ...feature, close: Math.log(Number(dip)), meanAbsReturn: 0.001, r4: -0.001 }, 'RAY', 77, true);
+    if (JSON.parse(action).action !== (disable ? 'hold' : 'sell')) {
+      throw new Error('Expected the post-add reversal to exit at the tighter volatility trail');
+    }
+  }
+  const rawDip = 9_950_000n;
+  for (const [brakeNoiseBps, expected] of [[0, 'sell'], [CONFIG.brakeNoiseBps, 'hold']]) {
+    const portfolio = startAndAdd({ ...CONFIG, brakeNoiseBps });
+    const action = portfolio.decide('RAY', t + 3 * STEP_MS, high, rawDip,
+      { ...feature, close: Math.log(Number(high)), r16: 0.05 }, 'RAY', 77, true);
+    if (JSON.parse(action).action !== expected) {
+      throw new Error('Expected the strong trend to tolerate a bounded raw close dip');
+    }
+  }
+  console.log('The entry volatility cap, post-add reversal, and raw-close allowance passed');
+}
+
 const method = process.argv[2];
-if (method === 'neighbors') neighbors(Number(process.argv[3] ?? 0));
+if (method === 'compare') compare(Number(process.argv[3] ?? 0));
+else if (method === 'neighbors') neighbors(Number(process.argv[3] ?? 0));
 else if (method === 'verify-fast') verifyFast(Number(process.argv[3] ?? 0));
 else if (method === 'verify-gaps') verifyGaps();
 else if (method === 'verify-ladder') verifyLadder();
+else if (method === 'verify-risk') verifyRisk();
 else if (method === 'verify-impulse-cap') verifyImpulseCap();
 else if (method === 'verify-reversal') verifyReversal();
 else if (method === 'verify-probe') verifyProbe();
 else if (method === 'exact') {
-  const variant = process.argv[3] ?? 'u13';
-  if (variant !== 'u13' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u6 through u13');
+  const variant = process.argv[3] ?? 'u15b';
+  if (variant !== 'u15b' && !Object.hasOwn(baselines, variant)) throw new Error('Expected u15b or a baseline from u6 through u13');
   const seed = Number(process.argv[4] ?? 0);
   const spikesOnly = process.argv[5] === 'wicks';
   const input = seed ? perturb(steps, seed, !spikesOnly) : steps;
@@ -389,10 +497,10 @@ else if (method === 'exact') {
 } else if (method === 'practice') {
   const kit = url('../kit/u-elha-btc-ledger-trade-14-assets-keep-the-most-2f05f6c4-kit/');
   const practice = await loadPractice(kit);
-  for (const variant of ['u13', 'u12', 'u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
+  for (const variant of ['u15b', 'u13', 'u12', 'u11', 'u10', 'u9', 'u8', 'u7', 'u6']) {
     const { score, engine } = replay(practice.steps, variant);
     console.log({ variant, score, events: engine.log.filter(e => e.kind !== 'hold') });
   }
 } else {
-  throw new Error('Use neighbors [seed], exact u13|u12|u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-impulse-cap, verify-reversal or verify-probe');
+  throw new Error('Use compare [seed], neighbors [seed], exact u15b|u13|u12|u11|u10|u9|u8|u7|u6 [seed] [wicks], practice, verify-fast [seed], verify-gaps, verify-ladder, verify-risk, verify-impulse-cap, verify-reversal or verify-probe');
 }

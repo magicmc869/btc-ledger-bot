@@ -8,6 +8,7 @@ type WireCandle = { asset: Asset; t: number; open: string; close: string };
 export const STEP_MS = 900_000;
 export const FALLBACK_STEP = 266;
 const LAST_ENTRY = FALLBACK_STEP - 3;
+const LAST_ADD = LAST_ENTRY + 4;
 // Up to ten leading timestamps can be absent across BTC and all three alt feeds.
 export const LAST_ORDER = 276;
 const SCALE = 1_000_000_000_000n;
@@ -22,6 +23,7 @@ type Config = {
   buffer: number;
   impulse: number;
   maxImpulse: number;
+  entryVolatility: number;
   peer: number;
   harvestImpulse: number;
   add: number;
@@ -29,6 +31,9 @@ type Config = {
   fullMomentum4h: number;
   trailMin: number;
   trailMax: number;
+  addedTrailMultiple: number;
+  brakeNoiseBps: number;
+  brakeTrend4h: number;
   brakeBps: bigint;
   initialBrakeBps: bigint;
   addedBrakeBps: bigint;
@@ -50,6 +55,7 @@ export const CONFIG: Config = {
   buffer: 0.005,
   impulse: 0.004,
   maxImpulse: 0.03,
+  entryVolatility: 0.005,
   peer: 0,
   harvestImpulse: 0.04,
   add: 0.00625,
@@ -57,9 +63,12 @@ export const CONFIG: Config = {
   fullMomentum4h: 0.034,
   trailMin: 0.012,
   trailMax: 0.024,
+  addedTrailMultiple: 3.5,
+  brakeNoiseBps: 30,
+  brakeTrend4h: 0.04,
   brakeBps: 250n,
   initialBrakeBps: 150n,
-  addedBrakeBps: 105n,
+  addedBrakeBps: 75n,
   fullBrakeBps: 120n,
   brakeUnlockGain: 200n,
   harvest: 0.21,
@@ -184,6 +193,7 @@ export function choose(features: readonly (Feature | undefined)[], config: Confi
   for (let i = 0; i < ASSETS.length; i++) {
     const f = features[i];
     if (!f || f.r4 < config.impulse || f.r4 > config.maxImpulse || f.r16 < 0
+      || f.meanAbsReturn > config.entryVolatility
       || (config.minEfficiency > 0 && f.r48 < config.minEfficiency * f.activity12h)) continue;
     const count = votes(f, config);
     if (count === 0) continue;
@@ -275,14 +285,16 @@ export class Portfolio {
     return '{"action":"buy","pct":' + pct + '}';
   }
 
-  private mark(equity: bigint, stage = 0) {
+  private mark(equity: bigint, stage = 0, noiseAllowanceBps = 0) {
     if (equity > this.peak) this.peak = equity;
     const cfg = this.config;
     const earlyBrake = stage >= 3 ? cfg.fullBrakeBps
       : stage === 2 ? cfg.addedBrakeBps : cfg.initialBrakeBps;
     const brake = this.peak * 10_000n >= SCALE * (10_000n + cfg.brakeUnlockGain)
       ? cfg.brakeBps : earlyBrake;
-    if (equity * 10_000n <= this.peak * (10_000n - brake)) this.locked = true;
+    if (equity * 10_000n <= this.peak * (10_000n - brake - BigInt(noiseAllowanceBps))) {
+      this.locked = true;
+    }
   }
 
   entryTime() {
@@ -314,10 +326,15 @@ export class Portfolio {
 
     if (p.asset !== asset) return HOLD;
     const equity = this.cash + p.amount * close / SCALE;
-    this.mark(equity, p.stage);
+    const rawClose = Math.log(Number(close));
+    const logClose = feature?.close ?? rawClose;
+    // Strong four-hour trends get bounded tolerance for a raw close below the filtered close.
+    const noiseAllowanceBps = feature && feature.r16 > cfg.brakeTrend4h
+      ? Math.min(cfg.brakeNoiseBps, Math.max(0, Math.floor((logClose - rawClose) * 10_000)))
+      : 0;
+    this.mark(equity, p.stage, noiseAllowanceBps);
     if (!directionalOrderAllowed && !p.fallback) return HOLD;
 
-    const logClose = feature?.close ?? Math.log(Number(close));
     p.peak = Math.max(p.peak, logClose);
     const gain = p.peak - p.entry;
     const maxTrail = cfg.trailMax * (gain >= 0.09 ? 0.76 : gain >= 0.05 ? 0.88 : 1);
@@ -325,14 +342,17 @@ export class Portfolio {
     const trail = Math.min(maxTrail, Math.max(minTrail, 5 * (feature?.meanAbsReturn ?? maxTrail)));
     p.stop = Math.max(p.stop, p.peak - trail);
     // Bank a sharp windfall. The next-open fill still bears gap risk.
-    const rawGain = Math.log(Number(close)) - p.entry;
+    const rawGain = rawClose - p.entry;
     const surge = feature?.rawR4 ?? 0;
     const overheated = rawGain >= cfg.harvest && surge >= cfg.harvestImpulse;
     if (overheated) this.locked = true;
     const reversal = feature
       && feature.r4 < -(cfg.reversalFloor + cfg.reversalTrendWeight * Math.max(0, feature.r8));
     const failedProbe = p.stage === 1 && logClose - p.entry <= -cfg.probeLoss;
-    if (p.fallback || p.exiting || this.locked || failedProbe || reversal || logClose <= p.stop) {
+    // Once exposure increases, exit a weakening move before the wider trend stop.
+    const postAddReversal = p.stage >= 2 && feature && feature.r4 < 0
+      && p.peak - logClose > cfg.addedTrailMultiple * feature.meanAbsReturn;
+    if (p.fallback || p.exiting || this.locked || failedProbe || reversal || postAddReversal || logClose <= p.stop) {
       p.exiting = true;
       // A 100% sell can leave a rounding remainder when the BTC balance is zero.
       const requested = equity * SCALE / close;
@@ -342,7 +362,7 @@ export class Portfolio {
       return SELL;
     }
 
-    if (observedStep <= LAST_ENTRY && p.stage < 3 && feature && feature.r4 > 0
+    if (observedStep <= LAST_ADD && p.stage < 3 && feature && feature.r4 > 0
       && feature.r8 >= cfg.addMomentum2h
       && (p.stage === 1 || feature.r16 >= cfg.fullMomentum4h)
       && p.peak - logClose <= cfg.buffer && logClose - p.entry >= cfg.add * p.stage) {
