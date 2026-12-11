@@ -19,6 +19,7 @@ type Config = {
   move: number;
   buffer: number;
   impulse: number;
+  maxImpulse: number;
   peer: number;
   harvestImpulse: number;
   add: number;
@@ -37,10 +38,11 @@ type Config = {
 };
 
 export const CONFIG: Config = {
-  lookbacks: [24, 48, 58],
+  lookbacks: [24, 48, 56],
   move: 0.05,
   buffer: 0.005,
   impulse: 0.004,
+  maxImpulse: 0.03,
   peer: 0,
   harvestImpulse: 0.04,
   add: 0.005,
@@ -51,9 +53,9 @@ export const CONFIG: Config = {
   addedBrakeBps: 105n,
   brakeUnlockGain: 200n,
   harvest: 0.21,
-  campaigns: 2,
+  campaigns: 1,
   minEfficiency: 0.475,
-  reversalFloor: 0.0035,
+  reversalFloor: 0.004,
   reversalTrendWeight: 0.6,
   probeLoss: 0.007,
 };
@@ -163,7 +165,7 @@ export function choose(features: readonly (Feature | undefined)[], config: Confi
   let bestStrength = -Infinity;
   for (let i = 0; i < ASSETS.length; i++) {
     const f = features[i];
-    if (!f || f.r4 < config.impulse || f.r16 < 0
+    if (!f || f.r4 < config.impulse || f.r4 > config.maxImpulse || f.r16 < 0
       || (config.minEfficiency > 0 && f.r48 < config.minEfficiency * f.activity12h)) continue;
     const count = votes(f, config);
     if (count === 0) continue;
