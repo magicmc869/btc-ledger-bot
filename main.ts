@@ -122,6 +122,10 @@ export class History {
     this.path = new Float64Array(this.closes.length);
   }
 
+  get activityDistance(): number {
+    return this.distance;
+  }
+
   push(t: number, rawClose: number): Feature | undefined {
     if (t !== this.time + STEP_MS) {
       this.count = 0;

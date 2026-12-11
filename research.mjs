@@ -81,7 +81,13 @@ const comparisonModels = { u16b: current, u15b: Round11b, u15: Round11, u13: Rou
 
 function featuresAcross(input, config, model) {
   const histories = ASSETS.map(() => new model.History(config));
-  return input.map(step => step.map((c, a) => histories[a].push(c.t, Math.log(Number(c.c)))));
+  const paths = model.warmup(config) < 53 ? ASSETS.map(() => new Float64Array(input.length)) : undefined;
+  const features = input.map((step, k) => step.map((c, a) => {
+    const feature = histories[a].push(c.t, Math.log(Number(c.c)));
+    if (paths) paths[a][k] = histories[a].activityDistance;
+    return feature;
+  }));
+  return { features, paths };
 }
 
 function leaderSeries(config, features, model) {
@@ -97,17 +103,17 @@ function leaderSeries(config, features, model) {
 }
 
 function prepare(input, config, model = current) {
-  const features = featuresAcross(input, config, model);
+  const { features, paths } = featuresAcross(input, config, model);
   const fullWarmup = model.warmup({ ...config, earlyVoteBars: 0 });
   const early = model.warmup(config) < fullWarmup ? features.map(step => step.map(f => f && ({
     ...f, nearHighs: f.nearHighs.slice(0, 2), gains: f.gains.slice(0, 2),
   }))) : undefined;
-  return { features, full: leaderSeries(config, features, model), fullWarmup,
+  return { features, paths, full: leaderSeries(config, features, model), fullWarmup,
     early: early && { features: early, ...leaderSeries(config, early, model) } };
 }
 
 // On the complete Binance grid, skip flat-equity spans between signals.
-function fast(input, i, config, { features, full, fullWarmup, early }, model = current, trace) {
+function fast(input, i, config, { features, paths, full, fullWarmup, early }, model = current, trace) {
   const portfolio = new model.Portfolio(config);
   const curve = [SCALE];
   let latestClose;
@@ -120,7 +126,19 @@ function fast(input, i, config, { features, full, fullWarmup, early }, model = c
     const t = input[k][0].t;
     portfolio.expire(t);
     const held = portfolio.position?.asset ?? portfolio.order?.asset;
-    if (!held && k < fallbackStart) {
+    const history = early && k <= firstFull ? early : full;
+    let leader = history.leaders[k];
+    if (!held && paths && k < i + 54) {
+      // Four-bar moves first exist at index six, once all three closes in each filter are present.
+      const prior = (early && k <= firstFull ? early.features : features)[k - 1];
+      leader = model.choose(prior.map((f, a) => f && ({
+        ...f, activity12h: (paths[a][k - 1] - paths[a][i + 5]) / 4e7,
+      })), config);
+      if (!leader || t < portfolio.entryTime() || !(features[k][ASSETS.indexOf(leader)]?.r4 > -0.004)) {
+        k++;
+        continue;
+      }
+    } else if (!held && k < fallbackStart) {
       const eligible = k + Math.max(0, (portfolio.entryTime() - t) / STEP_MS);
       const earlyEntry = early && eligible <= firstFull && eligible <= entryEnd ? early.next[eligible] : Infinity;
       const fullStart = early ? Math.max(eligible, firstFull + 1) : eligible;
@@ -132,7 +150,6 @@ function fast(input, i, config, { features, full, fullWarmup, early }, model = c
       }
     }
     if (!held && k >= fallbackStart && portfolio.trades) break;
-    const leader = (early && k <= firstFull ? early : full).leaders[k];
     const asset = held ?? (k < fallbackStart ? leader : 'ETH');
     const a = ASSETS.indexOf(asset);
     const { o, c } = input[k][a];
