@@ -34,3 +34,18 @@ The published comparisons use the house integer ledger. Stress applies uniform d
 ## Parameter neighborhood
 
 The screening replay skips flat-equity spans. The exact comparison uses the official ledger on every 72-hour start. The neighborhood varies the slow horizon, reversal floor and entry impulse cap individually and checks both the cap and the one-campaign limit by ablation. The commands in [README.md](README.md) reproduce the comparisons.
+
+| Variant | Clean holdout mean | Clean holdout P10 | Clean >1.20 starts all / holdout | Noisy holdout >1.20 starts (707 / 20261211 / 372104) |
+|---|---:|---:|:---:|:---:|
+| Selected | 0.996807 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+| Slow horizon 55 bars | 0.997236 | 0.978732 | 422 / 221 | 221 / 212 / 214 |
+| Slow horizon 57 bars | 0.996810 | 0.972655 | 418 / 219 | 219 / 210 / 219 |
+| Reversal floor 0.38% | 0.996883 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+| Reversal floor 0.42% | 0.996643 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+| Entry impulse cap 2.8% | 0.997129 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+| Entry impulse cap 3.2% | 0.996754 | 0.972655 | 420 / 220 | 220 / 211 / 220 |
+| Without entry impulse cap | 0.996513 | 0.972655 | 254 / 220 | 219 / 210 / 219 |
+| Two campaigns | 0.994844 | 0.971309 | 420 / 220 | 220 / 211 / 220 |
+| u10 settings | 0.994640 | 0.972136 | 416 / 218 | 217 / 208 / 217 |
+
+With the single-campaign limit, removing the impulse cap cuts clean April from 200 to 34 starts above 1.20. Allowing a second campaign lowers the clean holdout mean by 0.001963 and the P10 by 0.001346, with the same clean tail count. All six neighbors retain April and September across the four inputs. At 55 bars, seed 372104 peaks at 1.256073. The 57-bar neighbor has two clean episodes above 1.10. The fast replay matched the official ledger on 1,230 sampled starts per input.
